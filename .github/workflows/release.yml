@@ -71,12 +71,12 @@ jobs:
         include:
           - id: darwin-arm64
             target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
             bin: tea-guard
             ext: tar.gz
           - id: darwin-x64
             target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-latest
             bin: tea-guard
             ext: tar.gz
           - id: linux-x64-gnu
