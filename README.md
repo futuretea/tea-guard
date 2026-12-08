@@ -1,1 +1,113 @@
 # tea-guard
+
+Cross-language, single-binary repository entropy control and architecture gate CLI written in Rust.
+
+`tea-guard` enforces deterministic architectural boundaries, diff-aware size ratchets, high-confidence AST/regex rules, read-only Git entropy radar, and an opt-in external plugin protocol across **TypeScript/JavaScript**, **Go**, and **Python** — with **zero target language runtime dependencies** (no `node`, `tsc`, `go`, or `python` required).
+
+## Core Guarantees
+
+1. **Zero external runtime for built-in engines**: `graph`, `size`, `pattern`, and `radar` run purely via embedded Tree-sitter grammars and local filesystem/Git metadata.
+2. **Fail-closed external plugin trust**: External commands declared in `tea-guard.yaml` are never executed silently. They require explicit local authorization (`tea-guard trust`) or an explicit CLI opt-in (`--trust-plugins`).
+3. **Zero-config defaults**: Running `tea-guard check` in any repository without `tea-guard.yaml` enables built-in diff-aware ratchets, new-cycle detection, and high-confidence test/code smell presets.
+4. **Conservative on static blind spots**: Dynamic imports, wildcard star imports, and Go dot-imports never cause false-positive failures in `check`; they are tracked in `--verbose` and `report`.
+
+## Build & Install
+
+```bash
+cargo build --release
+./target/release/tea-guard --help
+```
+
+## Quick Start
+
+```bash
+# Run diff-aware check against HEAD (zero-config supported)
+tea-guard check
+
+# Run full-repository check with compact agent-friendly output
+tea-guard check --all --format agent
+
+# Generate a starter tea-guard.yaml (refuses overwrite without --force)
+tea-guard init
+
+# Run read-only entropy report (always exits 0 when config is valid)
+tea-guard report --format human
+
+# Authorize configured external plugins for the current repository
+tea-guard trust
+```
+
+## CLI Subcommands & Exit Codes
+
+| Command | Purpose |
+|---------|---------|
+| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json] [--trust-plugins] [--verbose]` | Enforce rules. Defaults to `--diff HEAD` in Git repos with commits; falls back to `--all` with a note if no Git commits exist. |
+| `tea-guard report [--format human\|agent\|json] [--verbose]` | Read-only entropy radar (hotspots, directory fix-streak alerts, file growth, zombie rules, ignores, unresolved imports). Never executes external plugins. |
+| `tea-guard trust` | Record SHA-256 trust fingerprints for the current repository's configured plugins in the user trust ledger (`0600` atomic JSON, outside the repo). |
+| `tea-guard init [--force]` | Write a starter `tea-guard.yaml`. Fails with exit code `2` if `tea-guard.yaml` already exists unless `--force` is passed. |
+
+| Exit Code | Meaning |
+|-----------|---------|
+| `0` | Clean check (no `error` diagnostics), or valid `report` / `trust` / `init`. |
+| `1` | One or more `error` diagnostics (including untrusted plugins `plugin/untrusted` or malformed `meta/invalid-ignore`). |
+| `2` | Configuration error, invalid YAML/glob/regex/Tree-sitter query, invalid `--diff` ref, plugin `cwd` escape, plugin timeout, or broken plugin JSON protocol. |
+
+## Configuration (`tea-guard.yaml`)
+
+> **Pre-v1.0 Notice**: Configuration schema (`version: 1`) may evolve before v1.0 based on real-world feedback; compatibility locks at v1.0.
+
+`tea-guard` discovers `tea-guard.yaml`, then `.tea-guard.yaml`, or falls back to built-in defaults (`extends_defaults: true`).
+
+- `extends_defaults`: `true` (default) inherits built-in `size` (600/80/15/+30/+10), diff-scoped `graph/no-cycles`, and `pattern.presets` (`no-bare-to-throw`, `no-empty-catch`, `no-only-tests`).
+- `disable`: list of preset names or rule IDs to disable (e.g. `no-bare-to-throw`, `size`, `graph/no-cycles`).
+- `graph`: `no_relative_parent`, multi-scope `layer_stacks` (`scope`, `allow_same_layer`, `can_import` accepting layer names or path globs), `isolate`, `no_cycles`, `forbid_imports` (with `except_from`, `symbols`, `ignore_type_only`).
+- `size`: four-state diff ratchet (`max_file_lines`, `max_func_lines`, `max_cyclomatic`, `legacy_growth_limit`, `legacy_func_growth_limit`).
+- `pattern`: built-in `presets` and custom `rules` (`regex` or Tree-sitter `query` + `language`).
+- `radar`: `window_days`, `max_commits`, `dir_depth`, `fix_streak_threshold`, `top_hotspots`.
+
+## Inline Suppression (`tea-guard:ignore`)
+
+Every suppression **must** specify both a rule ID and a reason after `--`:
+
+```ts
+// tea-guard:ignore size/file-lines -- generated client file (header comment before first code line binds to file-level diagnostics)
+
+// tea-guard:ignore graph/layer/server -- intentional adapter bridge (standalone comment binds to the next line)
+import { bridge } from "@/server/bridge";
+
+expect(() => run()).toThrow(); // tea-guard:ignore pattern/no-bare-to-throw -- inline comment binds to the same line
+```
+
+- Missing `rule_id` or `-- <reason>` emits an unsuppressible `meta/invalid-ignore` error.
+- Security/integrity rules `plugin/untrusted` and `meta/invalid-ignore` can **never** be suppressed.
+
+## External Plugin Protocol v1
+
+Plugins execute directly via `argv` array (never `sh -c`) after passing trust verification.
+
+```yaml
+plugins:
+  - id: schema-policy
+    argv: ["pnpm", "exec", "vitest", "run", "src/db/schema.spec.ts"]
+    cwd: "."
+    protocol: exit-code # or "json"
+    timeout_ms: 30000   # max 300000
+```
+
+### Trust Ledger & Fingerprinting
+- Ledger path resolution: `TEA_GUARD_CONFIG_DIR/trusted.json` > `XDG_CONFIG_HOME/tea-guard/trusted.json` > `~/.config/tea-guard/trusted.json`.
+- Fingerprints hash `(canonical_repo_root, id, argv, canonical_cwd, protocol)` with SHA-256. Any change to `argv`, `cwd`, `protocol`, `id`, or copying the config to another repository invalidates trust.
+- `cwd` is canonicalized and strictly confined within `canonical_repo_root` (escapes via `..` or symlinks exit with code `2`).
+
+### Environment Contract Passed to Plugins
+
+| Variable | `--diff <rev>` mode | `--all` mode |
+|----------|---------------------|--------------|
+| `TEA_GUARD_REPO_ROOT` | Canonical absolute path to repository root | Same |
+| `TEA_GUARD_MODE` | `diff` | `all` |
+| `TEA_GUARD_DIFF_BASE` | Resolved diff base ref (e.g. `HEAD`) | Empty string (`""`) |
+| `TEA_GUARD_CHANGED_FILES_FILE` | Temp file with `\n`-separated changed repo-relative POSIX paths (deleted on exit/timeout) | Temp file with `\n`-separated all scanned repo-relative POSIX paths (deleted on exit/timeout) |
+
+### Output Protocols
+- **`exit-code`**: Exit `0` passes; non-zero emits a `plugin/<id>` error diagnostic with stderr/stdout tail summary. Spawn failure or timeout exits `2`.
+- **`json`**: Exit `0` or `1` with stdout containing a JSON array of diagnostics (`file` and `message` required; optional `line`, `severity` default `error`, `rule_id` default `plugin/<id>`, `why`, `hint`; `4 MiB` stdout cap). Exit `>= 2`, invalid JSON, spawn failure, or timeout exits `2`.

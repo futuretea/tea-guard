@@ -1,0 +1,63 @@
+version: 1
+exclude:
+  - "tests/fixtures/**"
+  - "enhancements/**"
+
+size:
+  enabled: true
+  max_file_lines: 600
+  max_func_lines: 80
+  max_cyclomatic: 15
+  legacy_growth_limit: 30
+  legacy_func_growth_limit: 10
+
+pattern:
+  rules:
+    - id: hard-redline-no-command-in-core
+      paths:
+        - "src/lang/**"
+        - "src/engine/graph.rs"
+        - "src/engine/size.rs"
+        - "src/engine/pattern.rs"
+        - "src/engine/radar.rs"
+      regex: "(std::process::Command|Command::new)"
+      message: "Core language parsers and built-in engines must not invoke external processes (Hard Redline 1)."
+      why: "Preserves single-binary, zero-runtime offline execution."
+      hint: "Keep pure static analysis here; only src/fs/git.rs and src/engine/plugin.rs may spawn subprocesses."
+
+    - id: layer-model-zero-internal-deps
+      paths:
+        - "src/model/**"
+      regex: "use crate::"
+      message: "src/model is L0 and must not depend on any internal crate module."
+
+    - id: layer-config-fs-only-model
+      paths:
+        - "src/config/**"
+        - "src/fs/**"
+      regex: "use crate::(lang|engine|output|cli|app)"
+      message: "L1 modules (config, fs) may only depend on src/model."
+
+    - id: layer-lang-no-engine-or-fs
+      paths:
+        - "src/lang/**"
+      exclude:
+        - "src/lang/mod.rs"
+      regex: "use crate::(engine|fs|output|cli|app)"
+      message: "L2 lang adapters may only depend on model and config."
+
+    - id: layer-engines-isolated
+      paths:
+        - "src/engine/plugin.rs"
+        - "src/engine/graph.rs"
+        - "src/engine/size.rs"
+        - "src/engine/pattern.rs"
+        - "src/engine/radar.rs"
+      regex: "use crate::(engine|output|cli|app|fs)"
+      message: "L3 engines must stay isolated from sibling engines, fs, output, cli, and app."
+
+    - id: layer-output-no-engine
+      paths:
+        - "src/output/**"
+      regex: "use crate::(engine|lang|fs|config|app)"
+      message: "src/output may only depend on model and cli formatting enums."

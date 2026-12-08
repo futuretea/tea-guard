@@ -1,0 +1,81 @@
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    Human,
+    Agent,
+    Json,
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "tea-guard",
+    version,
+    about = "Cross-language repository entropy control and architecture gate CLI"
+)]
+pub struct Cli {
+    /// Explicit path to tea-guard.yaml configuration file
+    #[arg(long, global = true)]
+    pub config: Option<PathBuf>,
+
+    /// Repository root directory (defaults to current directory)
+    #[arg(long, global = true)]
+    pub root: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Run architecture, size, pattern, and plugin checks
+    Check(CheckArgs),
+    /// Generate a read-only repository entropy report (always exits 0 when config is valid)
+    Report(ReportArgs),
+    /// Authorize configured external plugins for this repository in user trust ledger
+    Trust,
+    /// Create a starter tea-guard.yaml configuration file
+    Init(InitArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// Check changes against a Git revision (default: HEAD in Git repos)
+    #[arg(long, conflicts_with = "all")]
+    pub diff: Option<String>,
+
+    /// Check the entire repository instead of diff mode
+    #[arg(long, conflicts_with = "diff")]
+    pub all: bool,
+
+    /// Output format
+    #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+    pub format: OutputFormat,
+
+    /// Explicitly trust and execute configured external plugins for this run
+    #[arg(long)]
+    pub trust_plugins: bool,
+
+    /// Include unresolved import blind spots in output
+    #[arg(long)]
+    pub verbose: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ReportArgs {
+    /// Output format
+    #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+    pub format: OutputFormat,
+
+    /// Include detailed unresolved import locations
+    #[arg(long)]
+    pub verbose: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Overwrite existing tea-guard.yaml
+    #[arg(long)]
+    pub force: bool,
+}

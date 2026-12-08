@@ -1,0 +1,209 @@
+use super::types::{
+    GraphConfig, LayerStack, PatternRule, PluginConfig, MAX_PLUGIN_TIMEOUT_MS,
+};
+use crate::model::AppError;
+use globset::GlobBuilder;
+use regex::Regex;
+use std::collections::HashSet;
+
+const SUPPORTED_QUERY_LANGUAGES: &[&str] =
+    &["typescript", "tsx", "javascript", "jsx", "go", "python"];
+
+pub(super) fn validate_glob(field: &str, pattern: &str) -> Result<(), AppError> {
+    GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+        .map(|_| ())
+        .map_err(|err| AppError::Config(format!("invalid glob '{pattern}' in `{field}`: {err}")))
+}
+
+pub(super) fn validate_globs(field: &str, patterns: &[String]) -> Result<(), AppError> {
+    for (idx, pattern) in patterns.iter().enumerate() {
+        validate_glob(&format!("{field}[{idx}]"), pattern)?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_graph(graph: &GraphConfig) -> Result<(), AppError> {
+    for (i, rule) in graph.no_relative_parent.iter().enumerate() {
+        validate_globs(&format!("graph.no_relative_parent[{i}].paths"), &rule.paths)?;
+        validate_globs(
+            &format!("graph.no_relative_parent[{i}].exclude"),
+            &rule.exclude,
+        )?;
+    }
+
+    validate_layer_stacks(&graph.layer_stacks)?;
+
+    for (i, rule) in graph.isolate.iter().enumerate() {
+        validate_glob(&format!("graph.isolate[{i}].pattern"), &rule.pattern)?;
+        if !rule.pattern.split('/').any(|seg| seg == "*") {
+            return Err(AppError::Config(format!(
+                "`graph.isolate[{i}].pattern` ('{}') must contain a `*` path segment for sibling extraction",
+                rule.pattern
+            )));
+        }
+        validate_globs(
+            &format!("graph.isolate[{i}].allow_shared"),
+            &rule.allow_shared,
+        )?;
+    }
+
+    for (i, rule) in graph.no_cycles.iter().enumerate() {
+        validate_globs(&format!("graph.no_cycles[{i}].paths"), &rule.paths)?;
+    }
+
+    for (i, rule) in graph.forbid_imports.iter().enumerate() {
+        validate_globs(&format!("graph.forbid_imports[{i}].from"), &rule.from)?;
+        validate_globs(
+            &format!("graph.forbid_imports[{i}].except_from"),
+            &rule.except_from,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn validate_layer_stacks(stacks: &[LayerStack]) -> Result<(), AppError> {
+    for (i, stack) in stacks.iter().enumerate() {
+        if let Some(scope) = &stack.scope {
+            validate_glob(&format!("graph.layer_stacks[{i}].scope"), scope)?;
+        }
+        if stack.layers.is_empty() {
+            return Err(AppError::Config(format!(
+                "`graph.layer_stacks[{i}].layers` must not be empty"
+            )));
+        }
+        let mut seen_names = HashSet::new();
+        for (j, layer) in stack.layers.iter().enumerate() {
+            if layer.name.trim().is_empty() {
+                return Err(AppError::Config(format!(
+                    "`graph.layer_stacks[{i}].layers[{j}].name` must not be empty"
+                )));
+            }
+            if !seen_names.insert(layer.name.as_str()) {
+                return Err(AppError::Config(format!(
+                    "duplicate layer name '{}' in `graph.layer_stacks[{i}].layers`",
+                    layer.name
+                )));
+            }
+            validate_globs(
+                &format!("graph.layer_stacks[{i}].layers[{j}].paths"),
+                &layer.paths,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_pattern_rules(rules: &mut [PatternRule]) -> Result<(), AppError> {
+    let mut seen_ids = HashSet::new();
+    for (i, rule) in rules.iter_mut().enumerate() {
+        if rule.id.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`pattern.rules[{i}].id` must not be empty"
+            )));
+        }
+        if !seen_ids.insert(rule.id.clone()) {
+            return Err(AppError::Config(format!(
+                "duplicate pattern rule id '{}'",
+                rule.id
+            )));
+        }
+        if rule.message.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`pattern.rules[{i}].message` (id '{}') must not be empty",
+                rule.id
+            )));
+        }
+        validate_globs(&format!("pattern.rules[{i}].paths"), &rule.paths)?;
+        validate_globs(&format!("pattern.rules[{i}].exclude"), &rule.exclude)?;
+        validate_pattern_matcher(i, rule)?;
+    }
+    Ok(())
+}
+
+fn validate_pattern_matcher(i: usize, rule: &mut PatternRule) -> Result<(), AppError> {
+    match (&rule.regex, &rule.query) {
+        (Some(_), Some(_)) => Err(AppError::Config(format!(
+            "`pattern.rules[{i}]` (id '{}') cannot specify both `regex` and `query`",
+            rule.id
+        ))),
+        (None, None) => Err(AppError::Config(format!(
+            "`pattern.rules[{i}]` (id '{}') must specify either `regex` or `query`",
+            rule.id
+        ))),
+        (Some(re), None) => {
+            if re.is_empty() {
+                return Err(AppError::Config(format!(
+                    "`pattern.rules[{i}].regex` (id '{}') must not be empty",
+                    rule.id
+                )));
+            }
+            Regex::new(re).map(|_| ()).map_err(|err| {
+                AppError::Config(format!(
+                    "invalid regex in `pattern.rules[{i}]` (id '{}'): {err}",
+                    rule.id
+                ))
+            })
+        }
+        (None, Some(q)) => validate_query_rule(i, &rule.id, q, &mut rule.language),
+    }
+}
+
+fn validate_query_rule(
+    i: usize,
+    id: &str,
+    query: &str,
+    language: &mut Option<String>,
+) -> Result<(), AppError> {
+    if query.trim().is_empty() {
+        return Err(AppError::Config(format!(
+            "`pattern.rules[{i}].query` (id '{id}') must not be empty"
+        )));
+    }
+    let lang = language.as_deref().ok_or_else(|| {
+        AppError::Config(format!(
+            "`pattern.rules[{i}]` (id '{id}') with `query` requires `language`"
+        ))
+    })?;
+    let normalized = lang.trim().to_ascii_lowercase();
+    if !SUPPORTED_QUERY_LANGUAGES.contains(&normalized.as_str()) {
+        return Err(AppError::Config(format!(
+            "unsupported language '{lang}' in `pattern.rules[{i}]` (id '{id}'); expected one of: {}",
+            SUPPORTED_QUERY_LANGUAGES.join(", ")
+        )));
+    }
+    *language = Some(normalized);
+    Ok(())
+}
+
+pub(super) fn validate_plugins(plugins: &[PluginConfig]) -> Result<(), AppError> {
+    let mut seen_ids = HashSet::new();
+    for (i, plugin) in plugins.iter().enumerate() {
+        if plugin.id.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`plugins[{i}].id` must not be empty"
+            )));
+        }
+        if !seen_ids.insert(plugin.id.as_str()) {
+            return Err(AppError::Config(format!(
+                "duplicate plugin id '{}'",
+                plugin.id
+            )));
+        }
+        if plugin.argv.is_empty() || plugin.argv[0].trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`plugins[{i}].argv` (id '{}') must have a non-empty executable in argv[0]",
+                plugin.id
+            )));
+        }
+        if plugin.timeout_ms == 0 || plugin.timeout_ms > MAX_PLUGIN_TIMEOUT_MS {
+            return Err(AppError::Config(format!(
+                "`plugins[{i}].timeout_ms` (id '{}') must be in 1..={MAX_PLUGIN_TIMEOUT_MS}, got {}",
+                plugin.id, plugin.timeout_ms
+            )));
+        }
+    }
+    Ok(())
+}
