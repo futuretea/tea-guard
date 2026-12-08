@@ -230,12 +230,16 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             echo "NPM_TOKEN secret is not configured; cannot publish @futuretea/tea-guard." >&2
             exit 1
           fi
-          PUBLISH_ARGS=(--access public --provenance)
+          PUBLISH_ARGS=(--access public)
+          if [ "$REPO_PRIVATE" != "true" ]; then
+            PUBLISH_ARGS+=(--provenance)
+          fi
           if [ "$PRERELEASE" = "true" ]; then
             PUBLISH_ARGS+=(--tag next)
           fi

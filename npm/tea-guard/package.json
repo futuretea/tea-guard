@@ -5,7 +5,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/futuretea/tea-guard.git"
+    "url": "git+https://github.com/futuretea/tea-guard.git"
   },
   "homepage": "https://github.com/futuretea/tea-guard#readme",
   "bugs": {
