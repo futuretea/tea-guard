@@ -1,0 +1,43 @@
+{
+  "name": "@futuretea/tea-guard",
+  "version": "0.1.0",
+  "description": "Cross-language repository entropy control and architecture gate CLI",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/futuretea/tea-guard.git"
+  },
+  "homepage": "https://github.com/futuretea/tea-guard#readme",
+  "bugs": {
+    "url": "https://github.com/futuretea/tea-guard/issues"
+  },
+  "keywords": [
+    "architecture",
+    "linter",
+    "entropy",
+    "monorepo",
+    "tree-sitter",
+    "cli",
+    "rust"
+  ],
+  "bin": {
+    "tea-guard": "bin/tea-guard.js"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "optionalDependencies": {
+    "@futuretea/tea-guard-darwin-arm64": "0.1.0",
+    "@futuretea/tea-guard-darwin-x64": "0.1.0",
+    "@futuretea/tea-guard-linux-x64-gnu": "0.1.0",
+    "@futuretea/tea-guard-linux-arm64-gnu": "0.1.0",
+    "@futuretea/tea-guard-win32-x64-msvc": "0.1.0"
+  }
+}

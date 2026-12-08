@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify Cargo.toml and npm package versions match
+        run: node scripts/stage-npm-packages.mjs --check-only
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
+
+      - name: Build release & self-dogfooding check
+        run: |
+          cargo build --release
+          ./target/release/tea-guard check --all
+
+      - name: Smoke-test npm wrapper & staging script
+        run: |
+          mkdir -p dist/ci-artifacts/x86_64-unknown-linux-gnu
+          cp target/release/tea-guard dist/ci-artifacts/x86_64-unknown-linux-gnu/tea-guard
+          node scripts/stage-npm-packages.mjs \
+            --artifacts-dir dist/ci-artifacts \
+            --out-dir dist/npm \
+            --only linux-x64-gnu
+          mkdir -p dist/npm/tea-guard/node_modules/@futuretea
+          cp -R dist/npm/tea-guard-linux-x64-gnu dist/npm/tea-guard/node_modules/@futuretea/tea-guard-linux-x64-gnu
+          node dist/npm/tea-guard/bin/tea-guard.js --version
+          node dist/npm/tea-guard/bin/tea-guard.js check --all

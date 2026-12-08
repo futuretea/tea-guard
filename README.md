@@ -11,12 +11,41 @@ Cross-language, single-binary repository entropy control and architecture gate C
 3. **Zero-config defaults**: Running `tea-guard check` in any repository without `tea-guard.yaml` enables built-in diff-aware ratchets, new-cycle detection, and high-confidence test/code smell presets.
 4. **Conservative on static blind spots**: Dynamic imports, wildcard star imports, and Go dot-imports never cause false-positive failures in `check`; they are tracked in `--verbose` and `report`.
 
-## Build & Install
+## Install
+
+### npm / pnpm (Recommended for JS/TS repos & quick tryout)
+
+Prebuilt native binaries are distributed via platform-specific `optionalDependencies` with **zero `postinstall` scripts**:
 
 ```bash
+# Run directly without installing
+npx @futuretea/tea-guard check
+
+# Or add as a version-locked devDependency
+pnpm add -D @futuretea/tea-guard
+pnpm exec tea-guard check
+```
+
+Supported prebuilt platforms: `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`, `win32-x64-msvc`.
+
+### GitHub Releases (Zero Node.js required — Go / Python / CI containers)
+
+Download the prebuilt archive and verify `SHA256SUMS.txt` from [GitHub Releases](https://github.com/futuretea/tea-guard/releases).
+
+### From Source (Cargo)
+
+```bash
+cargo install --path .
+# or build release binary locally:
 cargo build --release
 ./target/release/tea-guard --help
 ```
+
+### Releasing (Maintainers)
+
+1. Bump `version` identically in both `Cargo.toml` and `npm/tea-guard/package.json` (and `optionalDependencies`).
+2. Configure the `NPM_TOKEN` repository secret on GitHub (with publish access to the `@futuretea` scope).
+3. Push a matching tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to trigger `.github/workflows/release.yml`, which builds all 5 platform binaries, creates the GitHub Release with `SHA256SUMS.txt`, and publishes the platform packages followed by `@futuretea/tea-guard` with npm provenance.
 
 ## Quick Start
 
