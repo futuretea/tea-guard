@@ -69,12 +69,8 @@ pub fn scan_repo(
         .require_git(false)
         .filter_entry(|entry| {
             let name = entry.file_name().to_string_lossy();
-            if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false)
-                && BUILTIN_EXCLUDED_DIRS.contains(&name.as_ref())
-            {
-                return false;
-            }
-            true
+            !(entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false)
+                && BUILTIN_EXCLUDED_DIRS.contains(&name.as_ref()))
         });
 
     let mut candidates: Vec<(String, PathBuf)> = Vec::new();
