@@ -1,7 +1,6 @@
 version: 1
 exclude:
   - "tests/fixtures/**"
-  - "enhancements/**"
 
 graph:
   no_cycles:
@@ -69,7 +68,11 @@ structure:
   max_depth: 4
 
 docs:
-  paths: ["README.md"]
+  paths:
+    - "README.md"
+    - "CONTRIBUTING.md"
+    - "SECURITY.md"
+    - "docs/**/*.md"
 
 co_change:
   - id: release-version-sync
@@ -94,7 +97,7 @@ size:
 
 pattern:
   rules:
-    - id: hard-redline-no-command-in-core
+    - id: no-command-in-core
       paths:
         - "src/lang/**"
         - "src/engine/co_change.rs"
@@ -105,6 +108,6 @@ pattern:
         - "src/engine/radar/**"
         - "src/engine/structure/**"
       regex: "(std::process::Command|Command::new)"
-      message: "Core language parsers and built-in engines must not invoke external processes (Hard Redline 1)."
+      message: "Core language parsers and built-in engines must not invoke external processes."
       why: "Preserves single-binary, zero-runtime offline execution."
       hint: "Keep pure static analysis here; only src/fs/git.rs and src/engine/plugin.rs may spawn subprocesses."

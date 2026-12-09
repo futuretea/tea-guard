@@ -1,0 +1,27 @@
+name: Feature Request
+description: Propose a new engine capability, language support, or CLI improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What entropy or architecture problem does this solve?
+      description: Describe a concrete recurring issue in real repositories.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed configuration or CLI behavior
+      description: Show an example `tea-guard.yaml` snippet or command output if applicable.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Why not a language-native linter or plugin?
+      description: Explain whether existing language tools cover this or why it belongs in tea-guard's cross-language core.
+    validations:
+      required: false

@@ -1,0 +1,56 @@
+name: Bug Report
+description: Report a bug, false positive, false negative, or crash in tea-guard
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: tea-guard version
+      placeholder: "e.g. 0.4.0 (output of `tea-guard --version`)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation method
+      options:
+        - npm / pnpm (@futuretea/tea-guard)
+        - GitHub Releases binary
+        - Cargo (from source)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: OS and architecture
+      placeholder: "e.g. macOS arm64, Ubuntu 22.04 x64, Windows x64"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug, false positive, or unexpected exit code.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Include the minimal `tea-guard.yaml`, directory/file snippet, and exact CLI command run.
+      render: yaml
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Actual vs expected output
+      render: text
+    validations:
+      required: true

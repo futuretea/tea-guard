@@ -141,10 +141,11 @@ function stagePlatformPackage(target, version, artifactsDir, outDir, mainPkg) {
     cpu: target.cpu,
     ...(target.libc ? { libc: target.libc } : {}),
     preferUnplugged: true,
-    files: ["bin/"],
+    files: ["bin/", "LICENSE"],
     publishConfig: { access: "public" },
   };
   fs.writeFileSync(path.join(pkgDir, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  fs.copyFileSync(path.join(REPO_ROOT, "LICENSE"), path.join(pkgDir, "LICENSE"));
 }
 
 function stageMainPackage(version, outDir, mainPkg) {
@@ -157,6 +158,7 @@ function stageMainPackage(version, outDir, mainPkg) {
   fs.copyFileSync(path.join(REPO_ROOT, "npm/tea-guard/bin/tea-guard.js"), dstLauncher);
   fs.chmodSync(dstLauncher, 0o755);
   fs.copyFileSync(path.join(REPO_ROOT, "README.md"), path.join(mainDir, "README.md"));
+  fs.copyFileSync(path.join(REPO_ROOT, "LICENSE"), path.join(mainDir, "LICENSE"));
 }
 
 function main() {

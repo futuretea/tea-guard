@@ -1,8 +1,16 @@
 # tea-guard
 
+[![CI](https://github.com/futuretea/tea-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/futuretea/tea-guard/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/%40futuretea%2Ftea-guard)](https://www.npmjs.com/package/@futuretea/tea-guard)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Cross-language, single-binary repository entropy control and architecture gate CLI written in Rust.
 
 `tea-guard` enforces deterministic architectural boundaries, directory structure hygiene, doc/skill path drift checks, diff-mode co-change sync contracts, diff-aware size ratchets, high-confidence AST/regex rules, read-only anti-bloat Git entropy radar, and an opt-in external plugin protocol across **TypeScript/JavaScript**, **Go**, **Python**, and **Rust** — with **zero target language runtime dependencies** (no `node`, `tsc`, `go`, `python`, or `cargo` required).
+
+## Why tea-guard?
+
+In fast-moving and AI-assisted repositories, prose rules (`AGENTS.md`, `REVIEW.md`) are easily forgotten under context pressure, while hand-written custom lint scripts become fragile and language-locked. `tea-guard` complements your native language linters (`tsc`, `golangci-lint`, `ruff`, `clippy`) by enforcing **repository-level structural invariants** in one declarative `tea-guard.yaml` — fast enough to run on every edit, incremental by default so legacy codebases can adopt it immediately without a big-bang rewrite. See [docs/why-entropy-control.md](docs/why-entropy-control.md) for the full design rationale.
 
 ## Core Guarantees
 
@@ -35,17 +43,10 @@ Download the prebuilt archive and verify `SHA256SUMS.txt` from [GitHub Releases]
 ### From Source (Cargo)
 
 ```bash
+cargo install --git https://github.com/futuretea/tea-guard
+# or from a local checkout:
 cargo install --path .
-# or build release binary locally:
-cargo build --release
-./target/release/tea-guard --help
 ```
-
-### Releasing (Maintainers)
-
-1. Bump `version` identically in both `Cargo.toml` and `npm/tea-guard/package.json` (and `optionalDependencies`).
-2. Configure the `NPM_TOKEN` repository secret on GitHub (with publish access to the `@futuretea` scope).
-3. Push a matching tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to trigger `.github/workflows/release.yml`, which builds all 5 platform binaries, creates the GitHub Release with `SHA256SUMS.txt`, and publishes the platform packages followed by `@futuretea/tea-guard` with npm provenance.
 
 ## Quick Start
 
@@ -56,7 +57,7 @@ tea-guard check
 # Run full-repository check with compact agent-friendly output
 tea-guard check --all --format agent
 
-# Generate a starter tea-guard.yaml (refuses overwrite without --force)
+# Generate a starter tea-guard.yaml (auto-detects languages, tests, docs)
 tea-guard init
 
 # Run read-only entropy report (always exits 0 when config is valid)
@@ -64,6 +65,63 @@ tea-guard report --format human
 
 # Authorize configured external plugins for the current repository
 tea-guard trust
+```
+
+Example `tea-guard check --format agent` output:
+
+```text
+ERROR graph/layer/app-layers src/core/order.ts:4 | Layer 'core' in 'app-layers' cannot import layer 'api' ('src/api/http.ts')
+  hint: Only targets listed in 'core.can_import' are allowed
+SUMMARY mode=diff scanned=184 errors=1 warnings=0 suppressed=0 unresolved=0 exit=1
+```
+
+## Example `tea-guard.yaml`
+
+```yaml
+version: 1
+
+graph:
+  layer_stacks:
+    - name: app-layers
+      scope: "src/**"
+      layers:
+        - name: core
+          paths: ["src/core/**"]
+          can_import: ["core"]
+        - name: service
+          paths: ["src/services/**"]
+          can_import: ["core", "service"]
+        - name: api
+          paths: ["src/api/**"]
+  isolate:
+    - name: feature-isolation
+      pattern: "src/features/*/**"
+      allow_shared: ["src/features/_shared/**"]
+  no_cycles:
+    - name: acyclic-dirs
+      paths: ["src/**"]
+      granularity: dir
+
+structure:
+  paths: ["src/**"]
+  forbid_dir_names: ["utils", "common", "misc"]
+  max_files_per_dir: 15
+  max_depth: 5
+
+docs:
+  paths: ["README.md", "AGENTS.md", "docs/**/*.md"]
+
+co_change:
+  - id: schema-migration-sync
+    when: ["src/db/schema/**"]
+    require: ["migrations/**"]
+    message: "Database schema changed without adding a migration."
+
+size:
+  max_file_lines: 600
+  max_func_lines: 80
+  max_cyclomatic: 15
+  exclude_tests: true
 ```
 
 ## CLI Subcommands & Exit Codes
@@ -81,7 +139,7 @@ tea-guard trust
 | `1` | One or more `error` diagnostics (including untrusted plugins `plugin/untrusted` or malformed `meta/invalid-ignore`). |
 | `2` | Configuration error, invalid YAML/glob/regex/Tree-sitter query, invalid `--diff` ref, plugin `cwd` escape, plugin timeout, or broken plugin JSON protocol. |
 
-## Configuration (`tea-guard.yaml`)
+## Configuration Reference (`tea-guard.yaml`)
 
 > **Pre-v1.0 Notice**: Configuration schema (`version: 1`) may evolve before v1.0 based on real-world feedback; compatibility locks at v1.0.
 
@@ -144,3 +202,16 @@ plugins:
 ### Output Protocols
 - **`exit-code`**: Exit `0` passes; non-zero emits a `plugin/<id>` error diagnostic with stderr/stdout tail summary. Spawn failure or timeout exits `2`.
 - **`json`**: Exit `0` or `1` with stdout containing a JSON array of diagnostics (`file` and `message` required; optional `line`, `severity` default `error`, `rule_id` default `plugin/<id>`, `why`, `hint`; `4 MiB` stdout cap). Exit `>= 2`, invalid JSON, spawn failure, or timeout exits `2`.
+
+## Releasing (Maintainers)
+
+1. Bump `version` identically in both `Cargo.toml` and `npm/tea-guard/package.json` (including `optionalDependencies`).
+2. Configure the `NPM_TOKEN` repository secret on GitHub (with publish access to the `@futuretea` scope).
+3. Push a matching tag (e.g. `git tag vX.Y.Z && git push origin vX.Y.Z`) to trigger `.github/workflows/release.yml`, which builds all 5 platform binaries, creates the GitHub Release with `SHA256SUMS.txt`, and publishes the platform packages followed by `@futuretea/tea-guard` with npm provenance on public repositories.
+
+## Contributing, Security & License
+
+- **Changelog**: See [CHANGELOG.md](CHANGELOG.md).
+- **Contributing**: See [CONTRIBUTING.md](CONTRIBUTING.md) for local build, test, and architecture guidelines.
+- **Security**: See [SECURITY.md](SECURITY.md) for the plugin trust model and vulnerability reporting.
+- **License**: [MIT](LICENSE) © 2026 futuretea.
