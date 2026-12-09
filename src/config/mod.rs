@@ -1,10 +1,11 @@
+mod init;
 mod loader;
 mod types;
 mod validate;
 
+pub use init::{format_init_summary, render_init_template, render_smart_init};
 pub use loader::{
-    default_config, load_config, parse_config_str, render_init_template, resolve_confined_file,
-    resolve_confined_rel_path,
+    default_config, load_config, parse_config_str, resolve_confined_file, resolve_confined_rel_path,
 };
 pub use types::*;
 

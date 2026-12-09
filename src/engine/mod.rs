@@ -1,3 +1,4 @@
+pub mod docs;
 pub mod graph;
 pub mod pattern;
 pub mod plugin;

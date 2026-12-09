@@ -354,3 +354,11 @@ fn is_go_branch(node: Node<'_>, src: &str) -> bool {
         _ => false,
     }
 }
+
+pub fn is_package_main(root: Node<'_>, src: &str) -> bool {
+    let Some(pkg_clause) = find_child_by_kind(root, "package_clause") else {
+        return false;
+    };
+    find_child_by_kind(pkg_clause, "package_identifier")
+        .is_some_and(|id| node_text(id, src).trim() == "main")
+}

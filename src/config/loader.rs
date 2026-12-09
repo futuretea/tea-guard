@@ -1,11 +1,11 @@
 use super::types::{
-    default_true, CycleGranularity, EffectiveConfig, GraphConfig, LanguagesConfig, NoCyclesRule,
-    PatternConfig, PluginConfig, RadarConfig, SizeConfig, SizeOverride, StructureConfig,
-    DEFAULT_PRESETS,
+    default_true, CycleGranularity, DocsConfig, EffectiveConfig, GraphConfig, LanguagesConfig,
+    NoCyclesRule, PatternConfig, PluginConfig, RadarConfig, SizeConfig, SizeOverride,
+    StructureConfig, DEFAULT_PRESETS,
 };
 use super::validate::{
-    validate_globs, validate_graph, validate_pattern_rules, validate_plugins, validate_size,
-    validate_structure,
+    validate_docs, validate_globs, validate_graph, validate_pattern_rules, validate_plugins,
+    validate_radar, validate_size, validate_structure,
 };
 use crate::model::AppError;
 use serde::Deserialize;
@@ -24,6 +24,7 @@ struct RawSizeConfig {
     max_cyclomatic: Option<usize>,
     legacy_growth_limit: Option<usize>,
     legacy_func_growth_limit: Option<usize>,
+    exclude_tests: Option<bool>,
     exclude: Option<Vec<String>>,
     overrides: Option<Vec<SizeOverride>>,
 }
@@ -50,6 +51,8 @@ struct RawConfig {
     pattern: PatternConfig,
     #[serde(default)]
     structure: StructureConfig,
+    #[serde(default)]
+    docs: DocsConfig,
     #[serde(default)]
     radar: RadarConfig,
 }
@@ -84,6 +87,7 @@ pub fn default_config() -> EffectiveConfig {
             rules: Vec::new(),
         },
         structure: StructureConfig::default(),
+        docs: DocsConfig::default(),
         radar: RadarConfig::default(),
     }
 }
@@ -132,6 +136,8 @@ pub fn parse_config_str(
     validate_size(&size)?;
     validate_pattern_rules(&mut pattern.rules)?;
     validate_structure(&raw.structure)?;
+    validate_docs(&raw.docs)?;
+    validate_radar(&raw.radar)?;
     validate_plugins(&raw.plugins)?;
 
     Ok(EffectiveConfig {
@@ -147,6 +153,7 @@ pub fn parse_config_str(
         size,
         pattern,
         structure: raw.structure,
+        docs: raw.docs,
         radar: raw.radar,
     })
 }
@@ -249,65 +256,6 @@ pub fn load_config(
     Ok(default_config())
 }
 
-pub fn render_init_template() -> &'static str {
-    r#"# tea-guard v1 configuration
-# Built-in defaults (size ratchet, no-cycles, pattern presets) are enabled automatically
-# when `extends_defaults` is true (the default).
-version: 1
-extends_defaults: true
-
-# Disable specific built-in rules or presets:
-# disable:
-#   - no-bare-to-throw
-#   - graph/no-cycles
-#   - size
-
-# Extra paths to exclude (in addition to .gitignore and built-in excludes):
-# exclude:
-#   - "generated/**"
-
-# Incremental size ratchet thresholds:
-# size:
-#   max_file_lines: 600
-#   max_func_lines: 80
-#   max_cyclomatic: 15
-#   legacy_growth_limit: 30
-#   legacy_func_growth_limit: 10
-
-# Dependency graph boundaries:
-# graph:
-#   layer_stacks:
-#     - name: core
-#       layers:
-#         - name: domain
-#           paths: ["src/domain/**"]
-#         - name: app
-#           paths: ["src/app/**"]
-#   isolate:
-#     - name: features
-#       pattern: "src/features/*/**"
-#   forbid_imports:
-#     - name: no-direct-db
-#       from: ["src/ui/**"]
-#       to: ["src/db/**"]
-
-# Custom regex / Tree-sitter query rules:
-# pattern:
-#   rules:
-#     - id: no-todo-fixme
-#       paths: ["src/**"]
-#       regex: "TODO\\(blocker\\)"
-#       message: "Resolve blocker TODO before merging"
-
-# External command plugins (require explicit `tea-guard trust` before execution):
-# plugins:
-#   - id: custom-check
-#     argv: ["scripts/check.sh"]
-#     protocol: exit-code
-#     timeout_ms: 30000
-"#
-}
-
 fn merge_size(
     raw_size: Option<RawSizeConfig>,
     extends_defaults: bool,
@@ -332,6 +280,9 @@ fn merge_size(
         }
         if let Some(v) = raw.legacy_func_growth_limit {
             size.legacy_func_growth_limit = v;
+        }
+        if let Some(v) = raw.exclude_tests {
+            size.exclude_tests = v;
         }
         if let Some(v) = raw.exclude {
             size.exclude = v;

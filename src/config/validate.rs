@@ -1,6 +1,6 @@
 use super::types::{
-    GraphConfig, LayerStack, PatternRule, PluginConfig, SizeConfig, StructureConfig,
-    MAX_PLUGIN_TIMEOUT_MS,
+    DocsConfig, GraphConfig, LayerStack, PatternRule, PluginConfig, RadarConfig, SizeConfig,
+    StructureConfig, MAX_PLUGIN_TIMEOUT_MS,
 };
 use crate::model::AppError;
 use globset::GlobBuilder;
@@ -263,5 +263,38 @@ pub(super) fn validate_structure(structure: &StructureConfig) -> Result<(), AppE
     for (i, ov) in structure.overrides.iter().enumerate() {
         validate_glob(&format!("structure.overrides[{i}].path"), &ov.path)?;
     }
+    Ok(())
+}
+
+pub(super) fn validate_docs(docs: &DocsConfig) -> Result<(), AppError> {
+    validate_globs("docs.paths", &docs.paths)?;
+    validate_globs("docs.exclude", &docs.exclude)?;
+    validate_globs("docs.ignore_patterns", &docs.ignore_patterns)?;
+    for (i, root) in docs.roots.iter().enumerate() {
+        let p = std::path::Path::new(root);
+        let norm = crate::model::normalize_rel_path(root);
+        if norm.is_empty()
+            || root.contains('*')
+            || root.contains('?')
+            || p.is_absolute()
+            || p.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            return Err(AppError::Config(format!(
+                "`docs.roots[{i}]` ('{root}') must be a non-root literal repository-relative directory name without '..'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_radar(radar: &RadarConfig) -> Result<(), AppError> {
+    validate_globs("radar.orphan_exclude", &radar.orphan_exclude)?;
     Ok(())
 }

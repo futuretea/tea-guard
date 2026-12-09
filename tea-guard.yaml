@@ -28,12 +28,13 @@ graph:
           can_import: ["model", "src/config/**", "lang"]
         - name: engine
           paths:
+            - "src/engine/docs.rs"
             - "src/engine/graph/**"
-            - "src/engine/pattern.rs"
+            - "src/engine/pattern/**"
             - "src/engine/plugin.rs"
             - "src/engine/radar.rs"
-            - "src/engine/size.rs"
-            - "src/engine/structure.rs"
+            - "src/engine/size/**"
+            - "src/engine/structure/**"
           allow_same_layer: false
           can_import: ["model", "src/config/**", "lang"]
         - name: cli-output
@@ -45,12 +46,13 @@ graph:
   forbid_imports:
     - name: engine-mod-isolated
       from:
+        - "src/engine/docs.rs"
         - "src/engine/graph/**"
-        - "src/engine/pattern.rs"
+        - "src/engine/pattern/**"
         - "src/engine/plugin.rs"
         - "src/engine/radar.rs"
-        - "src/engine/size.rs"
-        - "src/engine/structure.rs"
+        - "src/engine/size/**"
+        - "src/engine/structure/**"
       to:
         - "src/fs/**"
         - "src/cli/**"
@@ -63,6 +65,9 @@ structure:
   forbid_dir_names: ["utils", "common", "misc", "helpers", "shared"]
   max_files_per_dir: 12
   max_depth: 4
+
+docs:
+  paths: ["README.md"]
 
 size:
   enabled: true
@@ -81,11 +86,12 @@ pattern:
     - id: hard-redline-no-command-in-core
       paths:
         - "src/lang/**"
+        - "src/engine/docs.rs"
         - "src/engine/graph/**"
-        - "src/engine/size.rs"
-        - "src/engine/pattern.rs"
+        - "src/engine/size/**"
+        - "src/engine/pattern/**"
         - "src/engine/radar.rs"
-        - "src/engine/structure.rs"
+        - "src/engine/structure/**"
       regex: "(std::process::Command|Command::new)"
       message: "Core language parsers and built-in engines must not invoke external processes (Hard Redline 1)."
       why: "Preserves single-binary, zero-runtime offline execution."

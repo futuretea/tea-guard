@@ -16,6 +16,47 @@ pub fn normalize_rel_path(path: &str) -> String {
     parts.join("/")
 }
 
+const TEST_FILE_SUFFIXES: &[&str] = &[
+    "_test.go",
+    "_test.py",
+    "_test.rs",
+    ".test.ts",
+    ".test.tsx",
+    ".test.js",
+    ".test.jsx",
+    ".test.mjs",
+    ".spec.ts",
+    ".spec.tsx",
+    ".spec.js",
+    ".cy.ts",
+];
+
+pub fn is_test_path(rel_path: &str) -> bool {
+    let norm = normalize_rel_path(rel_path);
+    let fname = norm.rsplit('/').next().unwrap_or(&norm);
+    if fname == "tests.rs"
+        || TEST_FILE_SUFFIXES.iter().any(|s| fname.ends_with(s))
+        || (fname.starts_with("test_") && fname.ends_with(".py"))
+    {
+        return true;
+    }
+    norm.split('/').any(|seg| matches!(seg, "tests" | "__tests__" | "testdata"))
+}
+
+pub fn ignore_matches_diag(ig: &IgnoreDirective, diag: &Diagnostic) -> bool {
+    if ig.file != diag.file {
+        return false;
+    }
+    let rule_matches = ig.rule_id == diag.rule_id || ig.rule_id == "*";
+    if !rule_matches {
+        return false;
+    }
+    match ig.target_line {
+        Some(line) => line == diag.line,
+        None => diag.line <= 1 || diag.line == ig.comment_line + 1,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -41,6 +82,7 @@ pub enum EngineKind {
     Size,
     Pattern,
     Structure,
+    Docs,
     Plugin,
     Radar,
     Meta,
@@ -53,6 +95,7 @@ impl fmt::Display for EngineKind {
             EngineKind::Size => write!(f, "size"),
             EngineKind::Pattern => write!(f, "pattern"),
             EngineKind::Structure => write!(f, "structure"),
+            EngineKind::Docs => write!(f, "docs"),
             EngineKind::Plugin => write!(f, "plugin"),
             EngineKind::Radar => write!(f, "radar"),
             EngineKind::Meta => write!(f, "meta"),
@@ -278,6 +321,7 @@ pub struct DiffBaseline {
     pub changed_files: BTreeSet<String>,
     pub added_files: BTreeSet<String>,
     pub changed_hunks: BTreeMap<String, Vec<LineRange>>,
+    pub deletion_anchors: BTreeMap<String, Vec<usize>>,
     pub base_contents: BTreeMap<String, String>,
     pub base_line_counts: BTreeMap<String, usize>,
 }
@@ -297,9 +341,17 @@ impl DiffBaseline {
         if self.added_files.contains(rel_path) {
             return true;
         }
-        self.changed_hunks
+        let hunk_hit = self
+            .changed_hunks
             .get(rel_path)
             .map(|ranges| ranges.iter().any(|r| r.overlaps(start, end)))
+            .unwrap_or(false);
+        if hunk_hit {
+            return true;
+        }
+        self.deletion_anchors
+            .get(rel_path)
+            .map(|anchors| anchors.iter().any(|&a| a >= start && a <= end))
             .unwrap_or(false)
     }
 }
@@ -327,6 +379,47 @@ pub struct RuleMatchCount {
     pub matched_files: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceFileMeta {
+    pub file: String,
+    pub loc: usize,
+    pub language: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrphanEntry {
+    pub file: String,
+    pub loc: usize,
+    pub language: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleIgnoreEntry {
+    pub file: String,
+    pub line: usize,
+    pub rule_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleOverrideEntry {
+    pub engine: EngineKind,
+    pub rule_id: String,
+    pub target: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RepoInitProfile {
+    pub languages: Vec<String>,
+    pub code_roots: Vec<String>,
+    pub has_tests: bool,
+    pub has_oversized_tsx: bool,
+    pub doc_paths: Vec<String>,
+    pub broken_doc_files: Vec<String>,
+    pub existing_cycles: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RadarInput {
     pub file_lines: BTreeMap<String, usize>,
@@ -334,6 +427,12 @@ pub struct RadarInput {
     pub ignores: Vec<IgnoreDirective>,
     pub unresolved_imports: Vec<UnresolvedImport>,
     pub git_history: GitHistory,
+    pub source_files: Vec<SourceFileMeta>,
+    pub import_edges: Vec<ImportEdge>,
+    pub rust_mod_targets: BTreeSet<String>,
+    pub go_main_files: BTreeSet<String>,
+    pub stale_ignores: Vec<StaleIgnoreEntry>,
+    pub stale_overrides: Vec<StaleOverrideEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +477,10 @@ pub struct RadarReport {
     pub ignores_by_rule: BTreeMap<String, usize>,
     pub unresolved_import_count: usize,
     pub unresolved_imports: Vec<UnresolvedImport>,
+    pub orphan_count: usize,
+    pub orphan_files: Vec<OrphanEntry>,
+    pub stale_ignores: Vec<StaleIgnoreEntry>,
+    pub stale_overrides: Vec<StaleOverrideEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

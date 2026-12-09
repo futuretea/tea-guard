@@ -1,9 +1,10 @@
 use crate::config::RadarConfig;
 use crate::model::{
-    normalize_rel_path, CommitEntry, FileGrowthEntry, FixStreakAlert, HotspotEntry, RadarInput,
-    RadarReport, ZombieRule,
+    is_test_path, normalize_rel_path, CommitEntry, FileGrowthEntry, FixStreakAlert, HotspotEntry,
+    ImportTarget, OrphanEntry, RadarInput, RadarReport, ZombieRule,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub fn run_radar(cfg: &RadarConfig, input: &RadarInput) -> RadarReport {
     let git_available = input.git_history.is_git_repo && input.git_history.has_commits;
@@ -42,6 +43,16 @@ pub fn run_radar(cfg: &RadarConfig, input: &RadarInput) -> RadarReport {
         (&a.file, a.line, &a.specifier, &a.reason).cmp(&(&b.file, b.line, &b.specifier, &b.reason))
     });
 
+    let (orphan_count, orphan_files) = compute_orphans(cfg, input);
+
+    let mut stale_ignores = input.stale_ignores.clone();
+    stale_ignores.sort_by(|a, b| (&a.file, a.line, &a.rule_id).cmp(&(&b.file, b.line, &b.rule_id)));
+
+    let mut stale_overrides = input.stale_overrides.clone();
+    stale_overrides.sort_by(|a, b| {
+        (a.engine, &a.rule_id, &a.target).cmp(&(b.engine, &b.rule_id, &b.target))
+    });
+
     RadarReport {
         schema_version: 1,
         git_available,
@@ -54,7 +65,154 @@ pub fn run_radar(cfg: &RadarConfig, input: &RadarInput) -> RadarReport {
         ignores_by_rule,
         unresolved_import_count: unresolved_imports.len(),
         unresolved_imports,
+        orphan_count,
+        orphan_files,
+        stale_ignores,
+        stale_overrides,
     }
+}
+
+fn compile_orphan_excludes(patterns: &[String]) -> GlobSet {
+    let mut b = GlobSetBuilder::new();
+    for pat in patterns {
+        if let Ok(g) = GlobBuilder::new(pat).literal_separator(true).build() {
+            b.add(g);
+        }
+    }
+    b.build().unwrap_or_else(|_| GlobSet::empty())
+}
+
+fn is_builtin_entrypoint(rel: &str, lang: &str, go_main_files: &BTreeSet<String>) -> bool {
+    let norm = normalize_rel_path(rel);
+    if is_test_path(&norm) {
+        return true;
+    }
+    let fname = norm.rsplit('/').next().unwrap_or(&norm);
+    let top = norm.split('/').next().unwrap_or("");
+    if matches!(top, "scripts" | "bin" | "examples" | "benches")
+        || norm.contains("/bin/")
+        || norm.contains("/scripts/")
+    {
+        return true;
+    }
+    match lang {
+        "rust" => {
+            matches!(fname, "main.rs" | "lib.rs" | "mod.rs" | "build.rs")
+                || norm.starts_with("src/bin/")
+                || norm.contains("/src/bin/")
+        }
+        "go" => {
+            top == "cmd"
+                || norm.contains("/cmd/")
+                || matches!(fname, "main.go" | "doc.go")
+                || go_main_files.contains(&norm)
+        }
+        "python" => matches!(
+            fname,
+            "__init__.py" | "__main__.py" | "main.py" | "cli.py" | "conftest.py" | "setup.py" | "manage.py"
+        ),
+        "typescript" | "javascript" => is_js_ts_entrypoint(&norm, fname),
+        _ => false,
+    }
+}
+
+fn is_js_ts_entrypoint(norm: &str, fname: &str) -> bool {
+    if fname.ends_with(".d.ts")
+        || fname.contains(".config.")
+        || fname.contains(".setup.")
+        || fname == "instrumentation.ts"
+        || fname == "instrumentation.js"
+    {
+        return true;
+    }
+    let stem = fname.rsplit_once('.').map_or(fname, |(s, _)| s);
+    matches!(
+        stem,
+        "index"
+            | "main"
+            | "page"
+            | "layout"
+            | "route"
+            | "loading"
+            | "error"
+            | "not-found"
+            | "global-error"
+            | "template"
+            | "default"
+            | "middleware"
+            | "proxy"
+    ) || norm.starts_with("pages/")
+        || norm.contains("/pages/")
+}
+
+fn normalize_pkg_dir(pkg: &str) -> String {
+    let norm = normalize_rel_path(pkg);
+    if norm.is_empty() {
+        ".".to_string()
+    } else {
+        norm
+    }
+}
+
+fn compute_orphans(cfg: &RadarConfig, input: &RadarInput) -> (usize, Vec<OrphanEntry>) {
+    if input.source_files.is_empty() {
+        return (0, Vec::new());
+    }
+    let mut referenced_files: HashSet<String> = input.rust_mod_targets.iter().cloned().collect();
+    let mut referenced_pkgs: HashSet<String> = HashSet::new();
+
+    for edge in &input.import_edges {
+        let from = normalize_rel_path(&edge.from_file);
+        match &edge.target {
+            ImportTarget::InternalFile(dst) => {
+                let norm = normalize_rel_path(dst);
+                if norm != from {
+                    referenced_files.insert(norm);
+                }
+            }
+            ImportTarget::InternalPackage(pkg) => {
+                let norm = normalize_pkg_dir(pkg);
+                let from_pkg = edge.from_pkg.as_deref().map(normalize_pkg_dir);
+                if from_pkg.as_deref() != Some(norm.as_str()) {
+                    referenced_pkgs.insert(norm);
+                }
+            }
+            ImportTarget::External(_) => {}
+        }
+    }
+
+    let user_excludes = compile_orphan_excludes(&cfg.orphan_exclude);
+    let mut orphans: Vec<OrphanEntry> = input
+        .source_files
+        .iter()
+        .filter_map(|sf| {
+            let norm = normalize_rel_path(&sf.file);
+            if is_builtin_entrypoint(&norm, &sf.language, &input.go_main_files)
+                || user_excludes.is_match(norm.as_str())
+                || referenced_files.contains(&norm)
+            {
+                return None;
+            }
+            if sf.language == "go" {
+                let pkg_dir = norm
+                    .rsplit_once('/')
+                    .map_or_else(|| ".".to_string(), |(d, _)| d.to_string());
+                if referenced_pkgs.contains(&pkg_dir) {
+                    return None;
+                }
+            }
+            Some(OrphanEntry {
+                file: norm,
+                loc: sf.loc,
+                language: sf.language.clone(),
+            })
+        })
+        .collect();
+
+    orphans.sort_by(|a, b| b.loc.cmp(&a.loc).then_with(|| a.file.cmp(&b.file)));
+    let total = orphans.len();
+    orphans.truncate(cfg.top_orphans);
+    (total, orphans)
 }
 
 fn dir_prefix(rel_path: &str, dir_depth: usize) -> String {
@@ -216,6 +374,7 @@ mod tests {
                     },
                 ],
             },
+            ..Default::default()
         };
 
         let report = run_radar(&cfg, &input);
@@ -329,5 +488,67 @@ mod tests {
         let empty = run_radar(&cfg, &no_commits);
         assert!(!empty.git_available);
         assert_eq!(empty.warnings, vec!["Git repository has no commits yet; skipping Git history metrics."]);
+    }
+
+    #[test]
+    fn detects_orphan_modules_respecting_go_packages_rust_mods_and_entrypoints() {
+        use crate::model::{ImportEdge, SourceFileMeta};
+        let cfg = RadarConfig {
+            orphan_exclude: vec!["src/plugin_entry.ts".into()],
+            ..RadarConfig::default()
+        };
+        let input = RadarInput {
+            source_files: vec![
+                SourceFileMeta { file: "src/index.ts".into(), loc: 10, language: "typescript".into() },
+                SourceFileMeta { file: "src/used.ts".into(), loc: 40, language: "typescript".into() },
+                SourceFileMeta { file: "src/dead.ts".into(), loc: 80, language: "typescript".into() },
+                SourceFileMeta { file: "src/plugin_entry.ts".into(), loc: 20, language: "typescript".into() },
+                SourceFileMeta { file: "pkg/db/conn.go".into(), loc: 50, language: "go".into() },
+                SourceFileMeta { file: "client.go".into(), loc: 45, language: "go".into() },
+                SourceFileMeta { file: "pkg/unused/old.go".into(), loc: 60, language: "go".into() },
+                SourceFileMeta { file: "src/sub.rs".into(), loc: 30, language: "rust".into() },
+            ],
+            import_edges: vec![
+                ImportEdge {
+                    from_file: "src/index.ts".into(),
+                    from_pkg: None,
+                    is_external_test_pkg: false,
+                    target: ImportTarget::InternalFile("src/used.ts".into()),
+                    raw_specifier: "./used".into(),
+                    line: 1,
+                    symbols: vec![],
+                    is_type_only: false,
+                    is_relative_parent: false,
+                },
+                ImportEdge {
+                    from_file: "cmd/app/main.go".into(),
+                    from_pkg: Some("cmd/app".into()),
+                    is_external_test_pkg: false,
+                    target: ImportTarget::InternalPackage("pkg/db".into()),
+                    raw_specifier: "example.com/pkg/db".into(),
+                    line: 3,
+                    symbols: vec![],
+                    is_type_only: false,
+                    is_relative_parent: false,
+                },
+                ImportEdge {
+                    from_file: "cmd/app/main.go".into(),
+                    from_pkg: Some("cmd/app".into()),
+                    is_external_test_pkg: false,
+                    target: ImportTarget::InternalPackage(".".into()),
+                    raw_specifier: "example.com".into(),
+                    line: 4,
+                    symbols: vec![],
+                    is_type_only: false,
+                    is_relative_parent: false,
+                },
+            ],
+            rust_mod_targets: BTreeSet::from(["src/sub.rs".to_string()]),
+            ..Default::default()
+        };
+        let report = run_radar(&cfg, &input);
+        assert_eq!(report.orphan_count, 2, "got: {:?}", report.orphan_files);
+        assert_eq!(report.orphan_files[0].file, "src/dead.ts");
+        assert_eq!(report.orphan_files[1].file, "pkg/unused/old.go");
     }
 }

@@ -82,4 +82,8 @@ pub struct InitArgs {
     /// Overwrite existing tea-guard.yaml
     #[arg(long)]
     pub force: bool,
+
+    /// Write the minimal static template instead of scanning the repository
+    #[arg(long)]
+    pub minimal: bool,
 }

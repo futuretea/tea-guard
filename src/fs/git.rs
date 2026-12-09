@@ -143,9 +143,20 @@ fn collect_diff_hunks(
         .output()
         .map_err(|e| AppError::Git(format!("git diff -U0 failed: {e}")))?;
     if diff_out.status.success() {
-        for (rel, ranges) in parse_unified_diff_hunks(&String::from_utf8_lossy(&diff_out.stdout)) {
+        let (hunks, deletions) =
+            parse_unified_diff_hunks(&String::from_utf8_lossy(&diff_out.stdout));
+        for (rel, ranges) in hunks {
             if scanned_map.contains_key(rel.as_str()) {
                 baseline.changed_hunks.entry(rel).or_default().extend(ranges);
+            }
+        }
+        for (rel, anchors) in deletions {
+            if scanned_map.contains_key(rel.as_str()) {
+                baseline
+                    .deletion_anchors
+                    .entry(rel)
+                    .or_default()
+                    .extend(anchors);
             }
         }
     }
@@ -175,8 +186,16 @@ fn load_base_snapshots(repo_root: &Path, resolved_sha: &str, baseline: &mut Diff
     }
 }
 
-fn parse_unified_diff_hunks(diff_text: &str) -> BTreeMap<String, Vec<LineRange>> {
-    let mut map: BTreeMap<String, Vec<LineRange>> = BTreeMap::new();
+enum ParsedHunk {
+    Added(LineRange),
+    DeletedAt(usize),
+}
+
+fn parse_unified_diff_hunks(
+    diff_text: &str,
+) -> (BTreeMap<String, Vec<LineRange>>, BTreeMap<String, Vec<usize>>) {
+    let mut hunks: BTreeMap<String, Vec<LineRange>> = BTreeMap::new();
+    let mut deletions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut current_file: Option<String> = None;
 
     for line in diff_text.lines() {
@@ -189,16 +208,22 @@ fn parse_unified_diff_hunks(diff_text: &str) -> BTreeMap<String, Vec<LineRange>>
             }
         } else if line.starts_with("@@ ") {
             if let Some(ref file) = current_file {
-                if let Some(range) = parse_hunk_new_range(line) {
-                    map.entry(file.clone()).or_default().push(range);
+                match parse_hunk_new_range(line) {
+                    Some(ParsedHunk::Added(range)) => {
+                        hunks.entry(file.clone()).or_default().push(range);
+                    }
+                    Some(ParsedHunk::DeletedAt(anchor)) => {
+                        deletions.entry(file.clone()).or_default().push(anchor);
+                    }
+                    None => {}
                 }
             }
         }
     }
-    map
+    (hunks, deletions)
 }
 
-fn parse_hunk_new_range(header: &str) -> Option<LineRange> {
+fn parse_hunk_new_range(header: &str) -> Option<ParsedHunk> {
     // Format: @@ -old_start,old_count +new_start,new_count @@
     let plus_part = header.split('+').nth(1)?;
     let coords = plus_part.split_whitespace().next()?;
@@ -209,12 +234,12 @@ fn parse_hunk_new_range(header: &str) -> Option<LineRange> {
         None => 1,
     };
     if count == 0 {
-        return None;
+        return (start > 0).then_some(ParsedHunk::DeletedAt(start));
     }
-    Some(LineRange {
+    Some(ParsedHunk::Added(LineRange {
         start,
         end: start + count - 1,
-    })
+    }))
 }
 
 fn is_fix_subject(subject: &str) -> bool {

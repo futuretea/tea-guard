@@ -5,7 +5,7 @@ use crate::lang::{LanguageAdapter, ParsedFile, ResolverContext};
 use crate::model::{
     normalize_rel_path, FileSnapshot, FunctionMetric, ImportEdge, ImportTarget, Language,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use tree_sitter::Node;
 
 pub struct RustAdapter;
@@ -416,4 +416,97 @@ fn probe_rust_module(base: &str, segs: &[String], scanned: &HashSet<String>) -> 
         ]
     };
     fallbacks.into_iter().find(|cand| scanned.contains(cand))
+}
+
+/// Collect Rust source files declared via external `mod <ident>;` items (non-`#[cfg(test)]`).
+/// Used by read-only orphan radar without emitting ImportEdges (which would create false cycles with `super::`).
+pub fn collect_declared_mod_files(
+    files: &[FileSnapshot],
+    parsed_files: &[ParsedFile],
+) -> BTreeSet<String> {
+    let scanned: HashSet<String> = files
+        .iter()
+        .map(|f| normalize_rel_path(&f.rel_path))
+        .collect();
+    let content_map: HashMap<&str, &str> = files
+        .iter()
+        .map(|f| (f.rel_path.as_str(), f.content.as_str()))
+        .collect();
+    let mut targets = BTreeSet::new();
+    for pf in parsed_files {
+        if pf.language != Language::Rust {
+            continue;
+        }
+        let Some(&src) = content_map.get(pf.rel_path.as_str()) else {
+            continue;
+        };
+        let norm = normalize_rel_path(&pf.rel_path);
+        let base_dir = rust_mod_base_dir(&norm);
+        collect_mod_items(pf.tree.root_node(), src, &base_dir, &scanned, &mut targets);
+    }
+    targets
+}
+
+fn rust_mod_base_dir(norm_rel: &str) -> String {
+    let fname = norm_rel.rsplit('/').next().unwrap_or(norm_rel);
+    if matches!(fname, "lib.rs" | "main.rs" | "mod.rs") {
+        return parent_dir(norm_rel).to_string();
+    }
+    norm_rel
+        .strip_suffix(".rs")
+        .unwrap_or(norm_rel)
+        .to_string()
+}
+
+fn collect_mod_items(
+    node: Node<'_>,
+    src: &str,
+    base_dir: &str,
+    scanned: &HashSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    if node.kind() == "mod_item" {
+        if has_cfg_test_attr(node, src) {
+            return;
+        }
+        let has_body = (0..node.child_count())
+            .filter_map(|i| node.child(i))
+            .any(|c| c.kind() == "declaration_list");
+        let name = node
+            .child_by_field_name("name")
+            .map(|n| node_text(n, src).trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(mod_name) = name {
+            if !has_body {
+                let prefix = if base_dir.is_empty() {
+                    mod_name
+                } else {
+                    format!("{base_dir}/{mod_name}")
+                };
+                for cand in [format!("{prefix}.rs"), format!("{prefix}/mod.rs")] {
+                    if scanned.contains(&cand) {
+                        out.insert(cand);
+                        break;
+                    }
+                }
+                return;
+            }
+            let next_base = if base_dir.is_empty() {
+                mod_name
+            } else {
+                format!("{base_dir}/{mod_name}")
+            };
+            for i in 0..node.child_count() {
+                if let Some(child) = node.child(i) {
+                    collect_mod_items(child, src, &next_base, scanned, out);
+                }
+            }
+            return;
+        }
+    }
+    for i in 0..node.child_count() {
+        if let Some(child) = node.child(i) {
+            collect_mod_items(child, src, base_dir, scanned, out);
+        }
+    }
 }

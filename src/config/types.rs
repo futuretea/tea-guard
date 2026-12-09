@@ -218,6 +218,8 @@ pub struct SizeConfig {
     #[serde(default = "default_legacy_func_growth_limit")]
     pub legacy_func_growth_limit: usize,
     #[serde(default)]
+    pub exclude_tests: bool,
+    #[serde(default)]
     pub exclude: Vec<String>,
     #[serde(default)]
     pub overrides: Vec<SizeOverride>,
@@ -232,6 +234,7 @@ impl Default for SizeConfig {
             max_cyclomatic: 15,
             legacy_growth_limit: 30,
             legacy_func_growth_limit: 10,
+            exclude_tests: false,
             exclude: Vec::new(),
             overrides: Vec::new(),
         }
@@ -301,6 +304,19 @@ pub struct PatternConfig {
     pub rules: Vec<PatternRule>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocsConfig {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub roots: Vec<String>,
+    #[serde(default)]
+    pub ignore_patterns: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RadarConfig {
@@ -314,6 +330,10 @@ pub struct RadarConfig {
     pub fix_streak_threshold: usize,
     #[serde(default = "default_top_hotspots")]
     pub top_hotspots: usize,
+    #[serde(default)]
+    pub orphan_exclude: Vec<String>,
+    #[serde(default = "default_top_orphans")]
+    pub top_orphans: usize,
 }
 
 impl Default for RadarConfig {
@@ -324,6 +344,8 @@ impl Default for RadarConfig {
             dir_depth: 2,
             fix_streak_threshold: 3,
             top_hotspots: 10,
+            orphan_exclude: Vec::new(),
+            top_orphans: 20,
         }
     }
 }
@@ -342,6 +364,7 @@ pub struct EffectiveConfig {
     pub size: SizeConfig,
     pub pattern: PatternConfig,
     pub structure: StructureConfig,
+    pub docs: DocsConfig,
     pub radar: RadarConfig,
 }
 
@@ -386,4 +409,7 @@ fn default_fix_streak_threshold() -> usize {
 }
 fn default_top_hotspots() -> usize {
     10
+}
+fn default_top_orphans() -> usize {
+    20
 }

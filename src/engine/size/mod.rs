@@ -1,0 +1,360 @@
+use crate::config::SizeConfig;
+use crate::lang::{extract_functions_from_str, ParsedFile};
+use crate::model::{
+    is_test_path, normalize_rel_path, AppError, Diagnostic, DiffBaseline, EngineKind, FileSnapshot,
+    FunctionMetric, RuleMatchCount, Severity, StaleOverrideEntry,
+};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use std::collections::HashMap;
+
+struct EffectiveSizeLimits {
+    max_file_lines: usize,
+    max_func_lines: usize,
+    max_cyclomatic: usize,
+    legacy_growth_limit: usize,
+    legacy_func_growth_limit: usize,
+}
+
+fn resolve_limits(cfg: &SizeConfig, compiled_overrides: &[(GlobSet, EffectiveSizeLimits)], rel: &str) -> EffectiveSizeLimits {
+    for (set, limits) in compiled_overrides {
+        if set.is_match(rel) {
+            return EffectiveSizeLimits { ..*limits };
+        }
+    }
+    EffectiveSizeLimits {
+        max_file_lines: cfg.max_file_lines,
+        max_func_lines: cfg.max_func_lines,
+        max_cyclomatic: cfg.max_cyclomatic,
+        legacy_growth_limit: cfg.legacy_growth_limit,
+        legacy_func_growth_limit: cfg.legacy_func_growth_limit,
+    }
+}
+
+fn compile_overrides(cfg: &SizeConfig) -> Result<Vec<(GlobSet, EffectiveSizeLimits)>, AppError> {
+    cfg.overrides
+        .iter()
+        .enumerate()
+        .map(|(i, ov)| {
+            let mut b = GlobSetBuilder::new();
+            for (j, pat) in ov.paths.iter().enumerate() {
+                let g = GlobBuilder::new(pat)
+                    .literal_separator(true)
+                    .build()
+                    .map_err(|err| AppError::Config(format!("invalid glob '{pat}' in `size.overrides[{i}].paths[{j}]`: {err}")))?;
+                b.add(g);
+            }
+            let set = b.build().map_err(|err| AppError::Config(format!("failed to build `size.overrides[{i}]`: {err}")))?;
+            let limits = EffectiveSizeLimits {
+                max_file_lines: ov.max_file_lines.unwrap_or(cfg.max_file_lines),
+                max_func_lines: ov.max_func_lines.unwrap_or(cfg.max_func_lines),
+                max_cyclomatic: ov.max_cyclomatic.unwrap_or(cfg.max_cyclomatic),
+                legacy_growth_limit: ov.legacy_growth_limit.unwrap_or(cfg.legacy_growth_limit),
+                legacy_func_growth_limit: ov.legacy_func_growth_limit.unwrap_or(cfg.legacy_func_growth_limit),
+            };
+            Ok((set, limits))
+        })
+        .collect()
+}
+
+pub fn run_size(
+    cfg: &SizeConfig,
+    files: &[FileSnapshot],
+    parsed_map: &HashMap<&str, &ParsedFile>,
+    baseline: Option<&DiffBaseline>,
+) -> Result<Vec<Diagnostic>, AppError> {
+    if !cfg.enabled {
+        return Ok(Vec::new());
+    }
+    let exclude = build_exclude_set(&cfg.exclude)?;
+    let overrides = compile_overrides(cfg)?;
+    let mut diags = Vec::new();
+
+    for file in files {
+        let rel = normalize_rel_path(&file.rel_path);
+        if (cfg.exclude_tests && is_test_path(&rel))
+            || exclude.is_match(rel.as_str())
+            || baseline.is_some_and(|b| !b.changed_files.contains(&rel))
+        {
+            continue;
+        }
+        let limits = resolve_limits(cfg, &overrides, &rel);
+        let base_lines = baseline.and_then(|b| {
+            (!b.added_files.contains(&rel)).then(|| b.base_line_counts.get(&rel).copied()).flatten()
+        });
+        if let Some(msg) = ratchet_violation(
+            "File", "lines", base_lines, file.line_count, limits.max_file_lines, limits.legacy_growth_limit,
+        ) {
+            diags.push(MetricKind::FileLines.diag(&rel, 1, msg));
+        }
+        let parsed = parsed_map.get(rel.as_str()).or_else(|| parsed_map.get(file.rel_path.as_str())).copied();
+        if let Some(pf) = parsed {
+            check_functions(&limits, &rel, pf, baseline, &mut diags);
+        }
+    }
+    Ok(diags)
+}
+
+pub fn collect_rule_matches(cfg: &SizeConfig, file_paths: &[String]) -> Vec<RuleMatchCount> {
+    if !cfg.enabled {
+        return Vec::new();
+    }
+    let mut out: Vec<RuleMatchCount> = cfg
+        .exclude
+        .iter()
+        .map(|glob_str| RuleMatchCount {
+            rule_id: "size/exclude".into(),
+            engine: EngineKind::Size,
+            glob: glob_str.clone(),
+            matched_files: count_glob_matches(glob_str, file_paths),
+        })
+        .collect();
+    let exclude = build_exclude_set(&cfg.exclude).ok();
+    for (idx, ov) in cfg.overrides.iter().enumerate() {
+        for glob_str in &ov.paths {
+            let matched_files = GlobBuilder::new(glob_str)
+                .literal_separator(true)
+                .build()
+                .ok()
+                .map(|g| {
+                    let m = g.compile_matcher();
+                    file_paths
+                        .iter()
+                        .filter(|p| {
+                            let rel = normalize_rel_path(p);
+                            let skipped = exclude.as_ref().is_some_and(|e| e.is_match(rel.as_str()))
+                                || (cfg.exclude_tests && is_test_path(&rel));
+                            !skipped && m.is_match(rel.as_str())
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            out.push(RuleMatchCount {
+                rule_id: format!("size/override[{idx}]"),
+                engine: EngineKind::Size,
+                glob: glob_str.clone(),
+                matched_files,
+            });
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+struct RelaxFlags {
+    file: bool,
+    func: bool,
+    cc: bool,
+    file_growth: bool,
+    func_growth: bool,
+    tightens: bool,
+}
+
+impl RelaxFlags {
+    fn from_override(cfg: &SizeConfig, ov: &crate::config::SizeOverride) -> Self {
+        let tightens = ov.max_file_lines.is_some_and(|v| v <= cfg.max_file_lines)
+            || ov.max_func_lines.is_some_and(|v| v <= cfg.max_func_lines)
+            || ov.max_cyclomatic.is_some_and(|v| v <= cfg.max_cyclomatic)
+            || ov.legacy_growth_limit.is_some_and(|v| v <= cfg.legacy_growth_limit)
+            || ov.legacy_func_growth_limit.is_some_and(|v| v <= cfg.legacy_func_growth_limit);
+        Self {
+            file: ov.max_file_lines.is_some_and(|v| v > cfg.max_file_lines),
+            func: ov.max_func_lines.is_some_and(|v| v > cfg.max_func_lines),
+            cc: ov.max_cyclomatic.is_some_and(|v| v > cfg.max_cyclomatic),
+            file_growth: ov.legacy_growth_limit.is_some_and(|v| v > cfg.legacy_growth_limit),
+            func_growth: ov
+                .legacy_func_growth_limit
+                .is_some_and(|v| v > cfg.legacy_func_growth_limit),
+            tightens,
+        }
+    }
+
+    fn only_relaxes(self) -> bool {
+        !self.tightens && (self.file || self.func || self.cc || self.file_growth || self.func_growth)
+    }
+}
+
+fn file_exceeds_relaxed_base(
+    cfg: &SizeConfig,
+    flags: RelaxFlags,
+    file: &FileSnapshot,
+    parsed: Option<&ParsedFile>,
+) -> bool {
+    if (flags.file || flags.file_growth) && file.line_count > cfg.max_file_lines {
+        return true;
+    }
+    parsed.is_some_and(|pf| {
+        pf.functions.iter().any(|f| {
+            ((flags.func || flags.func_growth) && f.line_count > cfg.max_func_lines)
+                || (flags.cc && f.cyclomatic > cfg.max_cyclomatic)
+        })
+    })
+}
+
+pub fn collect_stale_overrides(
+    cfg: &SizeConfig,
+    files: &[FileSnapshot],
+    parsed_map: &HashMap<&str, &ParsedFile>,
+) -> Vec<StaleOverrideEntry> {
+    if !cfg.enabled || cfg.overrides.is_empty() {
+        return Vec::new();
+    }
+    let (Ok(exclude), Ok(compiled)) = (build_exclude_set(&cfg.exclude), compile_overrides(cfg)) else {
+        return Vec::new();
+    };
+    let mut stale = Vec::new();
+    for (idx, (set, _)) in compiled.iter().enumerate() {
+        let ov = &cfg.overrides[idx];
+        let flags = RelaxFlags::from_override(cfg, ov);
+        if !flags.only_relaxes() {
+            continue;
+        }
+        let matched: Vec<&FileSnapshot> = files
+            .iter()
+            .filter(|f| {
+                let rel = normalize_rel_path(&f.rel_path);
+                let skip = exclude.is_match(rel.as_str())
+                    || (cfg.exclude_tests && is_test_path(&rel));
+                !skip && set.is_match(rel.as_str())
+            })
+            .collect();
+        let needed = matched.iter().any(|f| {
+            let rel = normalize_rel_path(&f.rel_path);
+            let parsed = parsed_map
+                .get(rel.as_str())
+                .or_else(|| parsed_map.get(f.rel_path.as_str()))
+                .copied();
+            file_exceeds_relaxed_base(cfg, flags, f, parsed)
+        });
+        if !matched.is_empty() && !needed {
+            stale.push(StaleOverrideEntry {
+                engine: EngineKind::Size,
+                rule_id: format!("size/override[{idx}]"),
+                target: ov.paths.join(", "),
+                reason: "all matched files fit within base size limits".to_string(),
+            });
+        }
+    }
+    stale
+}
+
+fn count_glob_matches(glob_str: &str, file_paths: &[String]) -> usize {
+    GlobBuilder::new(glob_str)
+        .literal_separator(true)
+        .build()
+        .ok()
+        .map(|g| {
+            let m = g.compile_matcher();
+            file_paths.iter().filter(|p| m.is_match(normalize_rel_path(p))).count()
+        })
+        .unwrap_or(0)
+}
+
+fn build_exclude_set(patterns: &[String]) -> Result<GlobSet, AppError> {
+    let mut builder = GlobSetBuilder::new();
+    for (idx, pattern) in patterns.iter().enumerate() {
+        let glob = GlobBuilder::new(pattern)
+            .literal_separator(true)
+            .build()
+            .map_err(|err| AppError::Config(format!("invalid glob '{pattern}' in `size.exclude[{idx}]`: {err}")))?;
+        builder.add(glob);
+    }
+    builder.build().map_err(|err| AppError::Config(format!("failed to build `size.exclude` globset: {err}")))
+}
+
+#[derive(Clone, Copy)]
+enum MetricKind {
+    FileLines,
+    FuncLines,
+    FuncCyclomatic,
+}
+
+impl MetricKind {
+    fn diag(self, rel: &str, line: usize, msg: String) -> Diagnostic {
+        let (rule_id, why, hint) = match self {
+            Self::FileLines => (
+                "size/file-lines",
+                "Oversized files mix unrelated responsibilities and slow review.",
+                "Split this file into smaller cohesive modules by responsibility.",
+            ),
+            Self::FuncLines => (
+                "size/func-lines",
+                "Long functions are harder to reason about, test, and modify.",
+                "Extract cohesive helper functions with clear responsibilities.",
+            ),
+            Self::FuncCyclomatic => (
+                "size/func-cyclomatic",
+                "High cyclomatic complexity multiplies execution paths and defect risk.",
+                "Simplify branching with early returns, lookup tables, or helpers.",
+            ),
+        };
+        Diagnostic::new(rule_id, EngineKind::Size, Severity::Error, rel, line, msg).with_why(why).with_hint(hint)
+    }
+}
+
+fn ratchet_violation(
+    subject: &str,
+    unit: &str,
+    base: Option<usize>,
+    cur: usize,
+    limit: usize,
+    growth_limit: usize,
+) -> Option<String> {
+    match base {
+        None if cur > limit => Some(format!("{subject} has {cur} {unit} (limit {limit})")),
+        Some(b) if b <= limit && cur > limit => Some(format!("{subject} crossed limit: {b} -> {cur} {unit} (limit {limit})")),
+        Some(b) if b > limit && cur > b.saturating_add(growth_limit) => {
+            let delta = cur - b;
+            Some(format!("Legacy {subject} grew beyond limit: {b} -> {cur} {unit} (+{delta} > limit +{growth_limit}, limit {limit})"))
+        }
+        _ => None,
+    }
+}
+
+fn check_functions(
+    limits: &EffectiveSizeLimits,
+    rel: &str,
+    parsed: &ParsedFile,
+    baseline: Option<&DiffBaseline>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let touched: Vec<&FunctionMetric> = parsed
+        .functions
+        .iter()
+        .filter(|f| baseline.is_none_or(|b| b.overlaps_range(rel, f.start_line, f.end_line)))
+        .collect();
+    if touched.is_empty() {
+        return;
+    }
+
+    let base_funcs = baseline
+        .filter(|b| !b.added_files.contains(rel))
+        .and_then(|b| b.base_contents.get(rel))
+        .map(|src| extract_functions_from_str(rel, src))
+        .unwrap_or_default();
+
+    let mut base_by_name: HashMap<&str, Vec<&FunctionMetric>> = HashMap::new();
+    for bf in &base_funcs {
+        base_by_name.entry(bf.name.as_str()).or_default().push(bf);
+    }
+
+    for func in touched {
+        let base_fn = base_by_name
+            .get(func.name.as_str())
+            .and_then(|cs| cs.iter().copied().min_by_key(|bf| bf.start_line.abs_diff(func.start_line)));
+        let subject = format!("Function '{}'", func.name);
+        if let Some(msg) = ratchet_violation(
+            &subject, "lines", base_fn.map(|b| b.line_count), func.line_count, limits.max_func_lines, limits.legacy_func_growth_limit,
+        ) {
+            diags.push(MetricKind::FuncLines.diag(rel, func.start_line, msg));
+        }
+        if let Some(msg) = ratchet_violation(
+            &subject, "cyclomatic complexity", base_fn.map(|b| b.cyclomatic), func.cyclomatic, limits.max_cyclomatic, 0,
+        ) {
+            diags.push(MetricKind::FuncCyclomatic.diag(rel, func.start_line, msg));
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests;

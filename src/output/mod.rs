@@ -173,6 +173,31 @@ fn render_radar_agent(report: &RadarReport, verbose: bool) -> String {
     for z in &report.zombie_rules {
         let _ = writeln!(out, "ZOMBIE {} | engine={} glob={}", z.rule_id, z.engine, z.glob);
     }
+    for o in &report.orphan_files {
+        let _ = writeln!(out, "ORPHAN {} | lang={} loc={}", o.file, o.language, o.loc);
+    }
+    if report.orphan_count > report.orphan_files.len() {
+        let _ = writeln!(
+            out,
+            "ORPHAN_SUMMARY total={} shown={}",
+            report.orphan_count,
+            report.orphan_files.len()
+        );
+    }
+    for si in &report.stale_ignores {
+        let _ = writeln!(
+            out,
+            "STALE_IGNORE {}:{} | rule={} reason={}",
+            si.file, si.line, si.rule_id, si.reason
+        );
+    }
+    for so in &report.stale_overrides {
+        let _ = writeln!(
+            out,
+            "STALE_OVERRIDE {} | engine={} target={} reason={}",
+            so.rule_id, so.engine, so.target, so.reason
+        );
+    }
     let _ = writeln!(
         out,
         "IGNORES total={} by_rule={}",
@@ -233,12 +258,7 @@ fn render_radar_human(report: &RadarReport, verbose: bool) -> String {
             );
         }
     }
-    if !report.zombie_rules.is_empty() {
-        let _ = writeln!(out, "\nZombie rules (0 matched files):");
-        for z in &report.zombie_rules {
-            let _ = writeln!(out, "  {} [{}] glob: {}", z.rule_id, z.engine, z.glob);
-        }
-    }
+    write_radar_bloat_human(&mut out, report);
     let _ = writeln!(
         out,
         "\nSuppressions (tea-guard:ignore): {}",
@@ -258,4 +278,44 @@ fn render_radar_human(report: &RadarReport, verbose: bool) -> String {
         }
     }
     out
+}
+
+fn write_radar_bloat_human(out: &mut String, report: &RadarReport) {
+    if !report.zombie_rules.is_empty() {
+        let _ = writeln!(out, "\nZombie rules (0 matched files):");
+        for z in &report.zombie_rules {
+            let _ = writeln!(out, "  {} [{}] glob: {}", z.rule_id, z.engine, z.glob);
+        }
+    }
+    if !report.orphan_files.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nOrphan modules (zero incoming imports, showing {}/{}):",
+            report.orphan_files.len(),
+            report.orphan_count
+        );
+        for o in &report.orphan_files {
+            let _ = writeln!(out, "  {} ({}, {} LOC)", o.file, o.language, o.loc);
+        }
+    }
+    if !report.stale_ignores.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nStale suppressions ({} unused tea-guard:ignore):",
+            report.stale_ignores.len()
+        );
+        for si in &report.stale_ignores {
+            let _ = writeln!(out, "  {}:{} [{}] ({})", si.file, si.line, si.rule_id, si.reason);
+        }
+    }
+    if !report.stale_overrides.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nStale overrides ({} redundant config overrides):",
+            report.stale_overrides.len()
+        );
+        for so in &report.stale_overrides {
+            let _ = writeln!(out, "  {} [{}] {} ({})", so.rule_id, so.engine, so.target, so.reason);
+        }
+    }
 }

@@ -1,7 +1,10 @@
+#[cfg(test)]
+mod tests;
+
 use crate::config::{StructureConfig, StructureDirOverride};
 use crate::model::{
     normalize_rel_path, sort_diagnostics, AppError, Diagnostic, EngineKind, FileSnapshot,
-    RuleMatchCount, Severity,
+    RuleMatchCount, Severity, StaleOverrideEntry,
 };
 use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,7 +73,119 @@ pub fn collect_rule_matches(cfg: &StructureConfig, file_paths: &[String]) -> Vec
             matched_files: matched,
         });
     }
+    let dir_set = collect_all_dirs(file_paths, exclude.as_ref());
+    for (idx, ov) in cfg.overrides.iter().enumerate() {
+        let mut norm = normalize_rel_path(&ov.path);
+        if norm.is_empty() && !ov.path.trim().is_empty() {
+            norm = ".".to_string();
+        }
+        let matched = compile_glob(&norm)
+            .map(|m| {
+                dir_set
+                    .iter()
+                    .filter(|d| d.as_str() == norm || m.is_match(d.as_str()))
+                    .count()
+            })
+            .unwrap_or(0);
+        out.push(RuleMatchCount {
+            rule_id: format!("structure/override[{idx}]"),
+            engine: EngineKind::Structure,
+            glob: ov.path.clone(),
+            matched_files: matched,
+        });
+    }
     out
+}
+
+pub fn collect_stale_overrides(
+    cfg: &StructureConfig,
+    files: &[FileSnapshot],
+) -> Vec<StaleOverrideEntry> {
+    if cfg.overrides.is_empty() {
+        return Vec::new();
+    }
+    let Ok(scope) = compile_optional_set(&cfg.paths) else {
+        return Vec::new();
+    };
+    let Ok(dir_scope) = compile_dir_scope(&cfg.paths) else {
+        return Vec::new();
+    };
+    let Ok(exclude) = compile_set(&cfg.exclude) else {
+        return Vec::new();
+    };
+    let Ok(overrides) = compile_overrides(&cfg.overrides) else {
+        return Vec::new();
+    };
+    let (dir_files, dir_subdirs) = collect_dir_tree(files, scope.as_ref(), &exclude);
+    let mut stale = Vec::new();
+    for (idx, (norm, matcher, ov)) in overrides.iter().enumerate() {
+        let relaxes_files = ov
+            .max_files
+            .zip(cfg.max_files_per_dir)
+            .is_some_and(|(o, b)| o > b);
+        let relaxes_subdirs = ov
+            .max_subdirs
+            .zip(cfg.max_subdirs_per_dir)
+            .is_some_and(|(o, b)| o > b);
+        let tightens_or_standalone = ov
+            .max_files
+            .is_some_and(|o| cfg.max_files_per_dir.is_none_or(|b| o <= b))
+            || ov
+                .max_subdirs
+                .is_some_and(|o| cfg.max_subdirs_per_dir.is_none_or(|b| o <= b));
+        if tightens_or_standalone || !(relaxes_files || relaxes_subdirs) {
+            continue;
+        }
+        let matched_dirs: Vec<(&String, usize, usize)> = dir_files
+            .iter()
+            .filter(|(dir, &fc)| {
+                dir_in_scope(dir, fc, dir_scope.as_ref(), &exclude)
+                    && (dir.as_str() == norm || matcher.is_match(dir.as_str()))
+            })
+            .map(|(dir, &fc)| (dir, fc, dir_subdirs.get(dir).map_or(0, BTreeSet::len)))
+            .collect();
+        if matched_dirs.is_empty() {
+            continue;
+        }
+        let needs_files = relaxes_files
+            && cfg
+                .max_files_per_dir
+                .is_some_and(|base| matched_dirs.iter().any(|(_, fc, _)| *fc > base));
+        let needs_subdirs = relaxes_subdirs
+            && cfg
+                .max_subdirs_per_dir
+                .is_some_and(|base| matched_dirs.iter().any(|(_, _, sc)| *sc > base));
+        if !needs_files && !needs_subdirs {
+            stale.push(StaleOverrideEntry {
+                engine: EngineKind::Structure,
+                rule_id: format!("structure/override[{idx}]"),
+                target: ov.path.clone(),
+                reason: "all matched directories fit within base structure limits".to_string(),
+            });
+        }
+    }
+    stale
+}
+
+fn collect_all_dirs(file_paths: &[String], exclude: Option<&GlobSet>) -> BTreeSet<String> {
+    let mut dirs = BTreeSet::new();
+    for p in file_paths {
+        let norm = normalize_rel_path(p);
+        if exclude.is_some_and(|e| e.is_match(&norm)) {
+            continue;
+        }
+        let mut cur = norm
+            .rsplit_once('/')
+            .map_or_else(|| ".".to_string(), |(d, _)| d.to_string());
+        dirs.insert(cur.clone());
+        while cur != "." {
+            cur = cur
+                .rsplit_once('/')
+                .map_or_else(|| ".".to_string(), |(parent, _)| parent.to_string());
+            dirs.insert(cur.clone());
+        }
+    }
+    dirs
 }
 
 fn compile_dir_scope(pats: &[String]) -> Result<Option<GlobSet>, AppError> {
@@ -99,8 +214,17 @@ fn compile_dir_scope(pats: &[String]) -> Result<Option<GlobSet>, AppError> {
         .map_err(|e| AppError::Config(format!("failed to compile `structure` globset: {e}")))
 }
 
-fn dir_in_scope(dir: &str, file_count: usize, dir_scope: Option<&GlobSet>, exclude: &GlobSet) -> bool {
-    let probe = if dir == "." { "_".to_string() } else { format!("{dir}/_") };
+fn dir_in_scope(
+    dir: &str,
+    file_count: usize,
+    dir_scope: Option<&GlobSet>,
+    exclude: &GlobSet,
+) -> bool {
+    let probe = if dir == "." {
+        "_".to_string()
+    } else {
+        format!("{dir}/_")
+    };
     if file_count == 0 && (exclude.is_match(dir) || exclude.is_match(&probe)) {
         return false;
     }
@@ -307,7 +431,10 @@ fn collect_dir_tree(
             let parent = cur
                 .rsplit_once('/')
                 .map_or_else(|| ".".to_string(), |(p, _)| p.to_string());
-            dir_subdirs.entry(parent.clone()).or_default().insert(cur.clone());
+            dir_subdirs
+                .entry(parent.clone())
+                .or_default()
+                .insert(cur.clone());
             dir_files.entry(parent.clone()).or_insert(0);
             cur = parent;
         }
@@ -415,128 +542,5 @@ fn check_dir_caps(
                 .with_hint("Group related subdirectories under cohesive parent modules."),
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use tempfile::TempDir;
-
-    fn snap(rel: &str) -> FileSnapshot {
-        FileSnapshot {
-            rel_path: rel.into(),
-            content: String::new(),
-            line_count: 1,
-        }
-    }
-
-    #[test]
-    fn enforces_vague_dir_names_tombstones_caps_overrides_and_depth() {
-        let dir = TempDir::new().unwrap();
-        fs::create_dir_all(dir.path().join("legacy/facade")).unwrap();
-
-        let cfg = StructureConfig {
-            paths: vec!["src/**".into()],
-            exclude: vec!["**/*_test.go".into()],
-            forbid_dir_names: vec!["utils".into(), "common".into()],
-            forbid_paths: vec!["legacy/facade".into()],
-            max_files_per_dir: Some(2),
-            max_subdirs_per_dir: Some(1),
-            max_depth: Some(3),
-            overrides: vec![StructureDirOverride {
-                path: "src/ok_many".into(),
-                max_files: Some(4),
-                max_subdirs: None,
-            }],
-        };
-        let files = vec![
-            snap("src/utils/a.ts"),
-            snap("src/crowded/1.ts"),
-            snap("src/crowded/2.ts"),
-            snap("src/crowded/3.ts"),
-            snap("src/crowded/4_test.go"),
-            snap("src/ok_many/1.ts"),
-            snap("src/ok_many/2.ts"),
-            snap("src/ok_many/3.ts"),
-            snap("src/a/b/c/deep.ts"),
-        ];
-
-        let diags = run_structure(dir.path(), &cfg, &files).unwrap();
-        let ids: Vec<&str> = diags.iter().map(|d| d.rule_id.as_str()).collect();
-        assert!(ids.contains(&"structure/forbid-path"), "diags: {:?}", diags);
-        assert!(ids.contains(&"structure/forbid-dir-name"), "diags: {:?}", diags);
-        assert!(ids.contains(&"structure/max-files-per-dir"), "diags: {:?}", diags);
-        assert!(ids.contains(&"structure/max-subdirs"), "diags: {:?}", diags);
-        assert!(ids.contains(&"structure/max-depth"), "diags: {:?}", diags);
-        assert!(!diags.iter().any(|d| d.file == "src/ok_many"), "override should allow src/ok_many");
-        assert!(!diags.iter().any(|d| d.file.is_empty()), "out-of-scope root ancestor must not be flagged");
-    }
-
-    #[test]
-    fn skips_out_of_scope_ancestor_dirs_and_rejects_parent_traversal_forbid_paths() {
-        let dir = TempDir::new().unwrap();
-        let cfg_scope = StructureConfig {
-            paths: vec!["packages/utils/src/**".into()],
-            forbid_dir_names: vec!["utils".into()],
-            max_subdirs_per_dir: Some(1),
-            ..Default::default()
-        };
-        let diags = run_structure(dir.path(), &cfg_scope, &[snap("packages/utils/src/a.ts")]).unwrap();
-        assert!(diags.is_empty(), "ancestor packages/utils outside scope must not trigger: {:?}", diags);
-
-        let cfg_escape = StructureConfig {
-            forbid_paths: vec!["../outside".into()],
-            ..Default::default()
-        };
-        assert!(matches!(run_structure(dir.path(), &cfg_escape, &[]), Err(AppError::Config(_))));
-
-        // Extension-filtered paths still check matched & intermediate in-scope dirs, not out-of-scope ancestors
-        let cfg_ext = StructureConfig {
-            paths: vec!["src/**/*.ts".into()],
-            forbid_dir_names: vec!["utils".into()],
-            max_files_per_dir: Some(1),
-            ..Default::default()
-        };
-        let ext_diags = run_structure(
-            dir.path(),
-            &cfg_ext,
-            &[snap("src/utils/sub/a.ts"), snap("src/utils/sub/b.ts")],
-        )
-        .unwrap();
-        assert!(ext_diags.iter().any(|d| d.rule_id == "structure/forbid-dir-name" && d.file == "src/utils"), "diags: {:?}", ext_diags);
-        assert!(ext_diags.iter().any(|d| d.rule_id == "structure/max-files-per-dir" && d.file == "src/utils/sub"), "diags: {:?}", ext_diags);
-
-        // Non-recursive file glob must NOT widen into ancestor subdir of another pattern
-        let cfg_nonrec = StructureConfig {
-            paths: vec!["packages/index.ts".into(), "packages/utils/src/**".into()],
-            forbid_dir_names: vec!["utils".into()],
-            ..Default::default()
-        };
-        let nonrec_diags = run_structure(
-            dir.path(),
-            &cfg_nonrec,
-            &[snap("packages/index.ts"), snap("packages/utils/src/a.ts")],
-        )
-        .unwrap();
-        assert!(nonrec_diags.is_empty(), "non-recursive pattern must not widen onto packages/utils: {:?}", nonrec_diags);
-
-        // Root '.' override works cleanly
-        let cfg_root_ov = StructureConfig {
-            max_files_per_dir: Some(1),
-            overrides: vec![StructureDirOverride { path: ".".into(), max_files: Some(3), max_subdirs: None }],
-            ..Default::default()
-        };
-        let root_diags = run_structure(dir.path(), &cfg_root_ov, &[snap("a.ts"), snap("b.ts")]).unwrap();
-        assert!(root_diags.is_empty(), "root '.' override should allow 2 root files: {:?}", root_diags);
-
-        // Regular file ancestor under forbid_paths returns Ok(false) (no ENOTDIR error)
-        fs::write(dir.path().join("legacy_file"), "hi").unwrap();
-        let cfg_enotdir = StructureConfig {
-            forbid_paths: vec!["legacy_file/nested".into()],
-            ..Default::default()
-        };
-        assert!(run_structure(dir.path(), &cfg_enotdir, &[]).unwrap().is_empty());
     }
 }
