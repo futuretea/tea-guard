@@ -1,11 +1,11 @@
 use super::types::{
-    default_true, CoChangeRule, CycleGranularity, DocsConfig, EffectiveConfig, GraphConfig,
-    LanguagesConfig, NoCyclesRule, PatternConfig, PluginConfig, RadarConfig, SizeConfig,
-    SizeOverride, StructureConfig, DEFAULT_PRESETS,
+    default_true, CoChangeRule, CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule,
+    GraphConfig, LanguagesConfig, NoCyclesRule, PatternConfig, PatternRule, PluginConfig,
+    PrimitiveRule, RadarConfig, SizeConfig, SizeOverride, StructureConfig, DEFAULT_PRESETS,
 };
 use super::validate::{
     validate_co_change, validate_docs, validate_globs, validate_graph, validate_pattern_rules,
-    validate_plugins, validate_radar, validate_size, validate_structure,
+    validate_plugins, validate_primitives, validate_radar, validate_size, validate_structure,
 };
 use crate::model::AppError;
 use serde::Deserialize;
@@ -44,6 +44,8 @@ struct RawConfig {
     #[serde(default)]
     plugins: Vec<PluginConfig>,
     #[serde(default)]
+    primitives: Vec<PrimitiveRule>,
+    #[serde(default)]
     graph: GraphConfig,
     #[serde(default)]
     size: Option<RawSizeConfig>,
@@ -79,6 +81,7 @@ pub fn default_config() -> EffectiveConfig {
         exclude: Vec::new(),
         languages: LanguagesConfig::default(),
         plugins: Vec::new(),
+        primitives: Vec::new(),
         graph: GraphConfig {
             no_cycles: vec![default_no_cycles_rule()],
             ..GraphConfig::default()
@@ -135,6 +138,10 @@ pub fn parse_config_str(
         rules: raw.pattern.rules,
     };
 
+    let mut primitives = raw.primitives;
+    validate_primitives(&mut primitives)?;
+    expand_primitives(&primitives, &mut graph, &mut pattern)?;
+
     validate_globs("exclude", &raw.exclude)?;
     validate_size(&size)?;
     validate_pattern_rules(&mut pattern.rules)?;
@@ -153,6 +160,7 @@ pub fn parse_config_str(
         exclude: raw.exclude,
         languages: raw.languages,
         plugins: raw.plugins,
+        primitives,
         graph,
         size,
         pattern,
@@ -241,7 +249,8 @@ pub fn load_config(
                 resolved.display()
             ))
         })?;
-        return parse_config_str(&content, Some(path.to_string_lossy().into_owned()));
+        let display_path = config_display_path(repo_root, path, &resolved);
+        return parse_config_str(&content, Some(display_path));
     }
 
     for candidate_name in CONFIG_CANDIDATES {
@@ -303,6 +312,105 @@ fn merge_size(
         size.enabled = false;
     }
     size
+}
+
+fn config_display_path(repo_root: &Path, raw: &Path, resolved: &Path) -> String {
+    if let Ok(rel) = resolved.strip_prefix(repo_root) {
+        if !rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return crate::model::normalize_rel_path(&rel.to_string_lossy());
+        }
+    }
+    if let (Ok(canon_root), Ok(canon_resolved)) =
+        (std::fs::canonicalize(repo_root), std::fs::canonicalize(resolved))
+    {
+        if let Ok(rel) = canon_resolved.strip_prefix(&canon_root) {
+            return crate::model::normalize_rel_path(&rel.to_string_lossy());
+        }
+    }
+    raw.to_string_lossy().into_owned()
+}
+
+fn expand_primitives(
+    primitives: &[PrimitiveRule],
+    graph: &mut GraphConfig,
+    pattern: &mut PatternConfig,
+) -> Result<(), AppError> {
+    let mut existing_forbid: HashSet<String> = graph
+        .forbid_imports
+        .iter()
+        .map(|r| r.name.clone())
+        .collect();
+    let mut existing_pattern: HashSet<String> = pattern
+        .rules
+        .iter()
+        .map(|r| r.id.strip_prefix("pattern/").unwrap_or(&r.id).to_string())
+        .collect();
+    for prim in primitives {
+        let mut excluded = vec![prim.entry.clone()];
+        for ex in &prim.exclude {
+            if ex != &prim.entry {
+                excluded.push(ex.clone());
+            }
+        }
+        let default_hint = format!(
+            "Use the '{}' primitive at '{}' instead of bypassing it directly.",
+            prim.name, prim.entry
+        );
+        let hint = prim.hint.clone().unwrap_or(default_hint);
+
+        if !prim.forbid_imports.is_empty() {
+            if !existing_forbid.insert(prim.name.clone()) {
+                return Err(AppError::Config(format!(
+                    "primitive '{}' collides with an existing `graph.forbid_imports` rule name",
+                    prim.name
+                )));
+            }
+            graph.forbid_imports.push(ForbidImportRule {
+                name: prim.name.clone(),
+                from: prim.scope.clone(),
+                except_from: excluded.clone(),
+                to: prim.forbid_imports.clone(),
+                symbols: prim.symbols.clone(),
+                ignore_type_only: prim.ignore_type_only,
+                transitive: prim.transitive,
+                severity: prim.severity,
+                why: prim.why.clone(),
+                hint: Some(hint.clone()),
+            });
+        }
+
+        if prim.forbid_pattern.is_some() || prim.forbid_query.is_some() {
+            let norm_id = prim.name.strip_prefix("pattern/").unwrap_or(&prim.name).to_string();
+            if !existing_pattern.insert(norm_id) {
+                return Err(AppError::Config(format!(
+                    "primitive '{}' collides with an existing `pattern.rules` rule id",
+                    prim.name
+                )));
+            }
+            let message = prim.message.clone().unwrap_or_else(|| {
+                format!(
+                    "Direct raw usage is forbidden by primitive '{}'; route calls through '{}'.",
+                    prim.name, prim.entry
+                )
+            });
+            pattern.rules.push(PatternRule {
+                id: prim.name.clone(),
+                paths: prim.scope.clone(),
+                exclude: excluded,
+                regex: prim.forbid_pattern.clone(),
+                query: prim.forbid_query.clone(),
+                language: prim.language.clone(),
+                severity: prim.severity,
+                message,
+                why: prim.why.clone(),
+                hint: Some(hint),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn merge_no_cycles(

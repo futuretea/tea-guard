@@ -170,6 +170,32 @@ fn render_radar_agent(report: &RadarReport, verbose: bool) -> String {
             g.file, g.net_lines_added, g.current_loc
         );
     }
+    write_radar_hygiene_agent(&mut out, report);
+    let _ = writeln!(
+        out,
+        "IGNORES total={} by_rule={}",
+        report.ignore_count,
+        report
+            .ignores_by_rule
+            .iter()
+            .map(|(k, v)| format!("{k}:{v}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let _ = writeln!(out, "UNRESOLVED total={}", report.unresolved_import_count);
+    if verbose {
+        for u in &report.unresolved_imports {
+            let _ = writeln!(
+                out,
+                "UNRESOLVED_ITEM {}:{} | '{}' ({})",
+                u.file, u.line, u.specifier, u.reason
+            );
+        }
+    }
+    out
+}
+
+fn write_radar_hygiene_agent(out: &mut String, report: &RadarReport) {
     for z in &report.zombie_rules {
         let _ = writeln!(out, "ZOMBIE {} | engine={} glob={}", z.rule_id, z.engine, z.glob);
     }
@@ -198,28 +224,37 @@ fn render_radar_agent(report: &RadarReport, verbose: bool) -> String {
             so.rule_id, so.engine, so.target, so.reason
         );
     }
-    let _ = writeln!(
-        out,
-        "IGNORES total={} by_rule={}",
-        report.ignore_count,
-        report
-            .ignores_by_rule
-            .iter()
-            .map(|(k, v)| format!("{k}:{v}"))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    let _ = writeln!(out, "UNRESOLVED total={}", report.unresolved_import_count);
-    if verbose {
-        for u in &report.unresolved_imports {
-            let _ = writeln!(
-                out,
-                "UNRESOLVED_ITEM {}:{} | '{}' ({})",
-                u.file, u.line, u.specifier, u.reason
-            );
-        }
+    for cf in &report.cross_domain_fixes {
+        let _ = writeln!(
+            out,
+            "CROSS_DOMAIN_FIX {} | domains={} files={} list={} commit={}",
+            cf.isolate_rule,
+            cf.domain_count,
+            cf.file_count,
+            cf.domains.join(","),
+            cf.commit
+        );
     }
-    out
+    if report.cross_domain_fix_count > report.cross_domain_fixes.len() {
+        let _ = writeln!(
+            out,
+            "CROSS_DOMAIN_FIX_SUMMARY total={} shown={}",
+            report.cross_domain_fix_count,
+            report.cross_domain_fixes.len()
+        );
+    }
+    for bp in &report.primitive_bypasses {
+        let _ = writeln!(
+            out,
+            "BYPASS {} | stack={} wrapper={} callers={} bypassed_by={} sample={}",
+            bp.external,
+            bp.stack,
+            bp.wrapper,
+            bp.wrapper_callers,
+            bp.bypass_count,
+            bp.sample_files.join(",")
+        );
+    }
 }
 
 fn render_radar_human(report: &RadarReport, verbose: bool) -> String {
@@ -259,6 +294,7 @@ fn render_radar_human(report: &RadarReport, verbose: bool) -> String {
         }
     }
     write_radar_bloat_human(&mut out, report);
+    write_radar_primitives_human(&mut out, report);
     let _ = writeln!(
         out,
         "\nSuppressions (tea-guard:ignore): {}",
@@ -316,6 +352,46 @@ fn write_radar_bloat_human(out: &mut String, report: &RadarReport) {
         );
         for so in &report.stale_overrides {
             let _ = writeln!(out, "  {} [{}] {} ({})", so.rule_id, so.engine, so.target, so.reason);
+        }
+    }
+}
+
+fn write_radar_primitives_human(out: &mut String, report: &RadarReport) {
+    if !report.cross_domain_fixes.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nCross-domain fix clusters (possible missing shared primitives, showing {}/{}):",
+            report.cross_domain_fixes.len(),
+            report.cross_domain_fix_count
+        );
+        for cf in &report.cross_domain_fixes {
+            let _ = writeln!(
+                out,
+                "  [{}] {} domains, {} files — {} ({})",
+                cf.isolate_rule,
+                cf.domain_count,
+                cf.file_count,
+                cf.commit,
+                cf.domains.join(", ")
+            );
+        }
+    }
+    if !report.primitive_bypasses.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nPotential primitive bypasses (external deps wrapped in lower layer):"
+        );
+        for bp in &report.primitive_bypasses {
+            let _ = writeln!(
+                out,
+                "  {} [{}] wrapped by {} ({} callers), bypassed by {} ({})",
+                bp.external,
+                bp.stack,
+                bp.wrapper,
+                bp.wrapper_callers,
+                bp.bypass_count,
+                bp.sample_files.join(", ")
+            );
         }
     }
 }

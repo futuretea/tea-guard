@@ -476,6 +476,25 @@ pub struct FileGrowthEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossDomainFixEntry {
+    pub isolate_rule: String,
+    pub commit: String,
+    pub domain_count: usize,
+    pub file_count: usize,
+    pub domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrimitiveBypassEntry {
+    pub stack: String,
+    pub external: String,
+    pub wrapper: String,
+    pub wrapper_callers: usize,
+    pub bypass_count: usize,
+    pub sample_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RadarReport {
     pub schema_version: u32,
     pub git_available: bool,
@@ -492,6 +511,12 @@ pub struct RadarReport {
     pub orphan_files: Vec<OrphanEntry>,
     pub stale_ignores: Vec<StaleIgnoreEntry>,
     pub stale_overrides: Vec<StaleOverrideEntry>,
+    #[serde(default)]
+    pub cross_domain_fix_count: usize,
+    #[serde(default)]
+    pub cross_domain_fixes: Vec<CrossDomainFixEntry>,
+    #[serde(default)]
+    pub primitive_bypasses: Vec<PrimitiveBypassEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

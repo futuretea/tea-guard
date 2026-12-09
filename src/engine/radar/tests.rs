@@ -61,7 +61,7 @@ fn detects_fix_streak_hotspots_zombie_rules_ignores_and_unresolved() {
         ..Default::default()
     };
 
-    let report = run_radar(&cfg, &input);
+    let report = run_radar(&cfg, &GraphConfig::default(), &input);
     assert_eq!(report.schema_version, 1);
     assert!(report.git_available);
     assert_eq!(report.hotspots[0].file, "src/db/repo.ts");
@@ -95,7 +95,7 @@ fn degrades_gracefully_when_git_unavailable() {
         ..Default::default()
     };
 
-    let report = run_radar(&cfg, &input);
+    let report = run_radar(&cfg, &GraphConfig::default(), &input);
     assert_eq!(report.schema_version, 1);
     assert!(!report.git_available);
     assert!(!report.warnings.is_empty());
@@ -132,7 +132,7 @@ fn fix_streak_resets_on_non_fix_commit_and_counts_each_commit_once_per_dir() {
         ..Default::default()
     };
 
-    let report = run_radar(&cfg, &input);
+    let report = run_radar(&cfg, &GraphConfig::default(), &input);
     assert_eq!(report.fix_streak_alerts.len(), 1);
     let alert = &report.fix_streak_alerts[0];
     assert_eq!((alert.directory.as_str(), alert.consecutive_fixes, alert.recent_commits.len()), (".", 3, 3));
@@ -154,7 +154,7 @@ fn large_file_growth_ranks_positive_net_growth_and_truncates() {
         ..Default::default()
     };
 
-    let report = run_radar(&cfg, &input);
+    let report = run_radar(&cfg, &GraphConfig::default(), &input);
     assert_eq!(report.large_file_growth.len(), 2);
     assert_eq!(
         (&report.large_file_growth[0].file, report.large_file_growth[0].net_lines_added, report.large_file_growth[0].current_loc),
@@ -169,7 +169,7 @@ fn large_file_growth_ranks_positive_net_growth_and_truncates() {
         git_history: GitHistory { is_git_repo: true, has_commits: false, commits: Vec::new() },
         ..Default::default()
     };
-    let empty = run_radar(&cfg, &no_commits);
+    let empty = run_radar(&cfg, &GraphConfig::default(), &no_commits);
     assert!(!empty.git_available);
     assert_eq!(empty.warnings, vec!["Git repository has no commits yet; skipping Git history metrics."]);
 }
@@ -233,7 +233,7 @@ fn detects_orphan_modules_respecting_go_packages_rust_mods_and_static_web_assets
         rust_mod_targets: BTreeSet::from(["src/sub.rs".to_string()]),
         ..Default::default()
     };
-    let report = run_radar(&cfg, &input);
+    let report = run_radar(&cfg, &GraphConfig::default(), &input);
     assert_eq!(report.orphan_count, 3, "got: {:?}", report.orphan_files);
     assert_eq!(report.orphan_files[0].file, "src/dead.ts");
     assert_eq!(report.orphan_files[1].file, "src/assets/unused.ts");

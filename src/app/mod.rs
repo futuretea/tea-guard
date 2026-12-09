@@ -7,9 +7,10 @@ use crate::fs::{self, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
     ignore_matches_diag, is_test_path, normalize_rel_path, sort_diagnostics, AppError, CheckReport,
-    Diagnostic, DiffBaseline, IgnoreDirective, ImportEdge, Language, RadarInput, Severity,
-    SourceFileMeta, StaleIgnoreEntry, UnresolvedImport,
+    Diagnostic, DiffBaseline, EngineKind, IgnoreDirective, ImportEdge, Language, RadarInput,
+    RuleMatchCount, Severity, SourceFileMeta, StaleIgnoreEntry, UnresolvedImport,
 };
+use globset::GlobBuilder;
 use crate::output;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -164,7 +165,70 @@ fn run_check_engines(
     raw_diags.extend(docs_res?);
     raw_diags.extend(co_change_res?);
     raw_diags.extend(plugin_res?);
+    raw_diags.extend(check_primitive_entries(cfg, files));
     Ok((raw_diags, pattern_out.ignores))
+}
+
+fn check_primitive_entries(
+    cfg: &EffectiveConfig,
+    files: &[crate::model::FileSnapshot],
+) -> Vec<Diagnostic> {
+    let config_file = cfg
+        .config_path
+        .as_deref()
+        .unwrap_or("tea-guard.yaml");
+    let mut diags = Vec::new();
+    for prim in &cfg.primitives {
+        let matched = GlobBuilder::new(&prim.entry)
+            .literal_separator(true)
+            .build()
+            .ok()
+            .map(|g| g.compile_matcher())
+            .is_some_and(|m| files.iter().any(|f| m.is_match(&f.rel_path)));
+        if !matched {
+            diags.push(
+                Diagnostic::new(
+                    format!("meta/missing-primitive-entry/{}", prim.name),
+                    EngineKind::Meta,
+                    Severity::Error,
+                    config_file,
+                    0,
+                    format!(
+                        "Primitive '{}' entry '{}' matched 0 repository files",
+                        prim.name, prim.entry
+                    ),
+                )
+                .with_hint(
+                    "Update `primitives[].entry` to the moved/renamed file or remove the obsolete primitive rule.",
+                ),
+            );
+        }
+    }
+    diags
+}
+
+fn collect_primitive_entry_matches(
+    cfg: &EffectiveConfig,
+    files: &[String],
+) -> Vec<RuleMatchCount> {
+    cfg.primitives
+        .iter()
+        .map(|prim| {
+            let matched_files = GlobBuilder::new(&prim.entry)
+                .literal_separator(true)
+                .build()
+                .ok()
+                .map(|g| g.compile_matcher())
+                .map(|m| files.iter().filter(|f| m.is_match(f.as_str())).count())
+                .unwrap_or(0);
+            RuleMatchCount {
+                rule_id: format!("primitive/{}", prim.name),
+                engine: EngineKind::Meta,
+                glob: prim.entry.clone(),
+                matched_files,
+            }
+        })
+        .collect()
 }
 
 fn cmd_check(
@@ -267,6 +331,7 @@ fn cmd_report(
     rule_matches.extend(structure::collect_rule_matches(&cfg.structure, &file_paths));
     rule_matches.extend(docs::collect_rule_matches(&cfg.docs, &file_paths));
     rule_matches.extend(co_change::collect_rule_matches(&cfg.co_change, &file_paths));
+    rule_matches.extend(collect_primitive_entry_matches(&cfg, &file_paths));
 
     let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(&files, &parsed_map);
     let (unresolved, all_edges, source_files, go_main_files) =
@@ -301,7 +366,7 @@ fn cmd_report(
     };
 
     // Report mode is strictly read-only: never invokes engine::plugin and always exits 0 when config is valid
-    let report = radar::run_radar(&cfg.radar, &input);
+    let report = radar::run_radar(&cfg.radar, &cfg.graph, &input);
     let rendered = output::render_radar(&report, args.format, args.verbose);
     Ok((rendered, 0))
 }
@@ -380,6 +445,7 @@ fn collect_stale_ignores(
     if let Ok(d) = docs::run_docs(repo_root, &cfg.docs, files) {
         raw_diags.extend(d);
     }
+    raw_diags.extend(check_primitive_entries(cfg, files));
 
     let mut stale = Vec::new();
     for ig in ignores {

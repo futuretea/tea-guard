@@ -165,6 +165,8 @@ pub struct ForbidImportRule {
     pub ignore_type_only: bool,
     #[serde(default)]
     pub transitive: bool,
+    #[serde(default = "default_error_severity")]
+    pub severity: Severity,
     #[serde(default)]
     pub why: Option<String>,
     #[serde(default)]
@@ -340,6 +342,39 @@ pub struct CoChangeRule {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PrimitiveRule {
+    pub name: String,
+    pub entry: String,
+    #[serde(default = "default_all_paths")]
+    pub scope: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub forbid_imports: Vec<String>,
+    #[serde(default)]
+    pub symbols: Vec<String>,
+    #[serde(default)]
+    pub ignore_type_only: bool,
+    #[serde(default)]
+    pub transitive: bool,
+    #[serde(default)]
+    pub forbid_pattern: Option<String>,
+    #[serde(default)]
+    pub forbid_query: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default = "default_error_severity")]
+    pub severity: Severity,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub why: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RadarConfig {
     #[serde(default = "default_window_days")]
     pub window_days: usize,
@@ -355,6 +390,16 @@ pub struct RadarConfig {
     pub orphan_exclude: Vec<String>,
     #[serde(default = "default_top_orphans")]
     pub top_orphans: usize,
+    #[serde(default = "default_cross_domain_fix_threshold")]
+    pub cross_domain_fix_threshold: usize,
+    #[serde(default = "default_top_cross_domain_fixes")]
+    pub top_cross_domain_fixes: usize,
+    #[serde(default = "default_bypass_min_wrapper_callers")]
+    pub bypass_min_wrapper_callers: usize,
+    #[serde(default)]
+    pub bypass_ignore: Vec<String>,
+    #[serde(default = "default_top_bypasses")]
+    pub top_bypasses: usize,
 }
 
 impl Default for RadarConfig {
@@ -367,6 +412,11 @@ impl Default for RadarConfig {
             top_hotspots: 10,
             orphan_exclude: Vec::new(),
             top_orphans: 20,
+            cross_domain_fix_threshold: 3,
+            top_cross_domain_fixes: 10,
+            bypass_min_wrapper_callers: 3,
+            bypass_ignore: Vec::new(),
+            top_bypasses: 10,
         }
     }
 }
@@ -381,6 +431,7 @@ pub struct EffectiveConfig {
     pub exclude: Vec<String>,
     pub languages: LanguagesConfig,
     pub plugins: Vec<PluginConfig>,
+    pub primitives: Vec<PrimitiveRule>,
     pub graph: GraphConfig,
     pub size: SizeConfig,
     pub pattern: PatternConfig,
@@ -434,4 +485,16 @@ fn default_top_hotspots() -> usize {
 }
 fn default_top_orphans() -> usize {
     20
+}
+fn default_cross_domain_fix_threshold() -> usize {
+    3
+}
+fn default_top_cross_domain_fixes() -> usize {
+    10
+}
+fn default_bypass_min_wrapper_callers() -> usize {
+    3
+}
+fn default_top_bypasses() -> usize {
+    10
 }

@@ -1,6 +1,6 @@
 use super::types::{
-    CoChangeRule, DocsConfig, GraphConfig, LayerStack, PatternRule, PluginConfig, RadarConfig,
-    SizeConfig, StructureConfig, MAX_PLUGIN_TIMEOUT_MS,
+    CoChangeRule, DocsConfig, GraphConfig, LayerStack, PatternRule, PluginConfig, PrimitiveRule,
+    RadarConfig, SizeConfig, StructureConfig, MAX_PLUGIN_TIMEOUT_MS,
 };
 use crate::model::AppError;
 use globset::GlobBuilder;
@@ -157,30 +157,37 @@ fn validate_pattern_matcher(i: usize, rule: &mut PatternRule) -> Result<(), AppE
                 ))
             })
         }
-        (None, Some(q)) => validate_query_rule(i, &rule.id, q, &mut rule.language),
+        (None, Some(q)) => validate_query_rule(
+            &format!("pattern.rules[{i}]"),
+            "query",
+            &rule.id,
+            q,
+            &mut rule.language,
+        ),
     }
 }
 
 fn validate_query_rule(
-    i: usize,
+    field_prefix: &str,
+    query_field: &str,
     id: &str,
     query: &str,
     language: &mut Option<String>,
 ) -> Result<(), AppError> {
     if query.trim().is_empty() {
         return Err(AppError::Config(format!(
-            "`pattern.rules[{i}].query` (id '{id}') must not be empty"
+            "`{field_prefix}.{query_field}` (id '{id}') must not be empty"
         )));
     }
     let lang = language.as_deref().ok_or_else(|| {
         AppError::Config(format!(
-            "`pattern.rules[{i}]` (id '{id}') with `query` requires `language`"
+            "`{field_prefix}` (id '{id}') with `{query_field}` requires `language`"
         ))
     })?;
     let normalized = lang.trim().to_ascii_lowercase();
     if !SUPPORTED_QUERY_LANGUAGES.contains(&normalized.as_str()) {
         return Err(AppError::Config(format!(
-            "unsupported language '{lang}' in `pattern.rules[{i}]` (id '{id}'); expected one of: {}",
+            "unsupported language '{lang}' in `{field_prefix}` (id '{id}'); expected one of: {}",
             SUPPORTED_QUERY_LANGUAGES.join(", ")
         )));
     }
@@ -296,6 +303,158 @@ pub(super) fn validate_docs(docs: &DocsConfig) -> Result<(), AppError> {
 
 pub(super) fn validate_radar(radar: &RadarConfig) -> Result<(), AppError> {
     validate_globs("radar.orphan_exclude", &radar.orphan_exclude)?;
+    validate_globs("radar.bypass_ignore", &radar.bypass_ignore)?;
+    if radar.cross_domain_fix_threshold < 2 {
+        return Err(AppError::Config(format!(
+            "`radar.cross_domain_fix_threshold` must be >= 2, got {}",
+            radar.cross_domain_fix_threshold
+        )));
+    }
+    if radar.bypass_min_wrapper_callers < 3 {
+        return Err(AppError::Config(format!(
+            "`radar.bypass_min_wrapper_callers` must be >= 3 (matching the 3:1 minority bypass ratio), got {}",
+            radar.bypass_min_wrapper_callers
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_primitives(rules: &mut [PrimitiveRule]) -> Result<(), AppError> {
+    let mut seen_names = HashSet::new();
+    for (i, rule) in rules.iter_mut().enumerate() {
+        if rule.name.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`primitives[{i}].name` must not be empty"
+            )));
+        }
+        if !seen_names.insert(rule.name.clone()) {
+            return Err(AppError::Config(format!(
+                "duplicate primitive name '{}'",
+                rule.name
+            )));
+        }
+        rule.entry = validate_primitive_entry(i, &rule.name, &rule.entry)?;
+        if rule.scope.is_empty() {
+            return Err(AppError::Config(format!(
+                "`primitives[{i}].scope` (name '{}') must not be empty",
+                rule.name
+            )));
+        }
+        validate_globs(&format!("primitives[{i}].scope"), &rule.scope)?;
+        validate_globs(&format!("primitives[{i}].exclude"), &rule.exclude)?;
+        validate_primitive_targets(i, rule)?;
+    }
+    Ok(())
+}
+
+fn validate_primitive_entry(i: usize, name: &str, entry: &str) -> Result<String, AppError> {
+    let trimmed = entry.trim();
+    let posix = trimmed.replace('\\', "/");
+    let p = std::path::Path::new(&posix);
+    let norm = crate::model::normalize_rel_path(&posix);
+    if norm.is_empty()
+        || p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(AppError::Config(format!(
+            "`primitives[{i}].entry` (name '{name}') must be a non-empty repository-relative path without '..': '{entry}'"
+        )));
+    }
+    validate_glob(&format!("primitives[{i}].entry"), &norm)?;
+    Ok(norm)
+}
+
+fn validate_primitive_targets(i: usize, rule: &mut PrimitiveRule) -> Result<(), AppError> {
+    let has_imports = !rule.forbid_imports.is_empty();
+    let has_pattern = rule.forbid_pattern.is_some();
+    let has_query = rule.forbid_query.is_some();
+    if !has_imports && !has_pattern && !has_query {
+        return Err(AppError::Config(format!(
+            "`primitives[{i}]` (name '{}') must specify at least one of `forbid_imports`, `forbid_pattern`, or `forbid_query`",
+            rule.name
+        )));
+    }
+    if has_pattern && has_query {
+        return Err(AppError::Config(format!(
+            "`primitives[{i}]` (name '{}') cannot specify both `forbid_pattern` and `forbid_query`",
+            rule.name
+        )));
+    }
+    validate_primitive_cross_fields(i, rule, has_imports, has_pattern, has_query)?;
+    if let Some(ref re) = rule.forbid_pattern {
+        if re.is_empty() {
+            return Err(AppError::Config(format!(
+                "`primitives[{i}].forbid_pattern` (name '{}') must not be empty",
+                rule.name
+            )));
+        }
+        Regex::new(re).map_err(|err| {
+            AppError::Config(format!(
+                "invalid regex in `primitives[{i}].forbid_pattern` (name '{}'): {err}",
+                rule.name
+            ))
+        })?;
+    }
+    if let Some(ref q) = rule.forbid_query {
+        validate_query_rule(
+            &format!("primitives[{i}]"),
+            "forbid_query",
+            &rule.name,
+            q,
+            &mut rule.language,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_primitive_cross_fields(
+    i: usize,
+    rule: &PrimitiveRule,
+    has_imports: bool,
+    has_pattern: bool,
+    has_query: bool,
+) -> Result<(), AppError> {
+    for (j, target) in rule.forbid_imports.iter().enumerate() {
+        if target.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`primitives[{i}].forbid_imports[{j}]` (name '{}') must not be empty",
+                rule.name
+            )));
+        }
+    }
+    if !has_imports && (!rule.symbols.is_empty() || rule.transitive || rule.ignore_type_only) {
+        return Err(AppError::Config(format!(
+            "`primitives[{i}]` (name '{}') sets `symbols`/`transitive`/`ignore_type_only` without `forbid_imports`",
+            rule.name
+        )));
+    }
+    if !has_query && rule.language.is_some() {
+        return Err(AppError::Config(format!(
+            "`primitives[{i}]` (name '{}') sets `language` without `forbid_query`",
+            rule.name
+        )));
+    }
+    if let Some(ref msg) = rule.message {
+        if !has_pattern && !has_query {
+            return Err(AppError::Config(format!(
+                "`primitives[{i}]` (name '{}') sets `message` without `forbid_pattern`/`forbid_query` (use `why`/`hint` for `forbid_imports`)",
+                rule.name
+            )));
+        }
+        if msg.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`primitives[{i}].message` (name '{}') must not be empty",
+                rule.name
+            )));
+        }
+    }
     Ok(())
 }
 

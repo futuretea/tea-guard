@@ -1,6 +1,6 @@
 use super::{compile_glob_set, matches_internal, parent_dir, target_display, with_why_hint};
 use crate::config::{ForbidImportRule, GraphConfig};
-use crate::model::{AppError, Diagnostic, EngineKind, ImportEdge, ImportTarget, Severity};
+use crate::model::{AppError, Diagnostic, EngineKind, ImportEdge, ImportTarget};
 use globset::{GlobBuilder, GlobMatcher};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -118,7 +118,7 @@ fn emit_direct_forbid(
     let d = Diagnostic::new(
         format!("graph/forbid/{}", rule.name),
         EngineKind::Graph,
-        Severity::Error,
+        rule.severity,
         &edge.from_file,
         edge.line,
         msg,
@@ -177,7 +177,7 @@ fn check_transitive_forbid(
             let d = Diagnostic::new(
                 format!("graph/forbid/{}", rule.name),
                 EngineKind::Graph,
-                Severity::Error,
+                rule.severity,
                 anchor_file,
                 anchor_line,
                 msg,

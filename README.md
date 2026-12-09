@@ -149,6 +149,7 @@ size:
 
 - `extends_defaults`: `true` (default) inherits built-in `size` (600/80/15/+30/+10), diff-scoped `graph/no-cycles`, and `pattern.presets` (`no-bare-to-throw`, `no-empty-catch`, `no-only-tests`).
 - `disable`: list of preset names or rule IDs to disable (e.g. `no-bare-to-throw`, `size`, `graph/no-cycles`).
+- `primitives`: declarative single-entry safe primitive locks (`name`, `entry`, `scope`, `exclude`, `forbid_imports` / `symbols` / `transitive`, `forbid_pattern` or `forbid_query` + `language`, `hint`) that auto-exclude `entry`, generate remediation hints pointing to `entry`, and fail check if `entry` matches 0 repository files.
 - `graph`: `no_relative_parent`, multi-scope `layer_stacks` (`scope`, `exclude`, `allow_same_layer`, `can_import`), `isolate` (`exclude`, `allow_shared`), `no_cycles` (`granularity: file | dir`, `exclude`), `forbid_imports` (`except_from`, `symbols`, `ignore_type_only`, `transitive: true`).
 - `structure`: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths` (retired path tombstones), `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, and per-directory `overrides`.
 - `docs`: opt-in broken repository path link checker (`paths`, `exclude`, `roots`, `ignore_patterns`) across `README.md`, `REVIEW.md`, `AGENTS.md`, `docs/**/*.md`, and project skills; runs in both `--diff` and `--all` modes, skipping fenced code blocks and non-root prose tokens.
@@ -156,7 +157,7 @@ size:
 - `size`: four-state diff ratchet (`exclude_tests`, `max_file_lines`, `max_func_lines`, `max_cyclomatic`, `legacy_growth_limit`, `legacy_func_growth_limit`, `exclude`, and per-path `overrides`).
 - `languages`: monorepo multi-`tsconfig.json` nearest-ancestor auto-discovery (or explicit `languages.typescript.tsconfig`), Go `go.work`/`go.mod` with confined local `replace` resolution, Python `source_roots`, and built-in Rust crate resolution.
 - `pattern`: built-in `presets` and custom `rules` (`regex` or Tree-sitter `query` + `language`), diff-hunk scoped in `--diff` mode with multi-line AST span and pure-deletion-in-block detection.
-- `radar`: `window_days`, `max_commits`, `dir_depth`, `fix_streak_threshold`, `top_hotspots`, `orphan_exclude`, `top_orphans` (surfaces zero-in-degree `ORPHAN` modules, unused `STALE_IGNORE` directives, and redundant relaxing `STALE_OVERRIDE` entries).
+- `radar`: `window_days`, `max_commits`, `dir_depth`, `fix_streak_threshold`, `top_hotspots`, `orphan_exclude`, `top_orphans`, `cross_domain_fix_threshold`, `top_cross_domain_fixes`, `bypass_min_wrapper_callers`, `bypass_ignore`, `top_bypasses` (surfaces zero-in-degree `ORPHAN` modules, unused `STALE_IGNORE` directives, redundant `STALE_OVERRIDE` entries, multi-domain `CROSS_DOMAIN_FIX` clusters, and external dependency `BYPASS` candidates).
 
 ## Inline Suppression (`tea-guard:ignore`)
 

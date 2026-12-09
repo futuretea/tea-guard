@@ -149,6 +149,7 @@ size:
 
 - `extends_defaults`：默认 `true`，继承内置 `size`（600/80/15/+30/+10）、增量 `graph/no-cycles` 以及 `pattern.presets`（`no-bare-to-throw`、`no-empty-catch`、`no-only-tests`）。
 - `disable`：关闭指定的 preset 或规则 ID（如 `no-bare-to-throw`、`size`、`graph/no-cycles`）。
+- `primitives`：声明式单入口安全原语锁（`name`、`entry`、`scope`、`exclude`、`forbid_imports` / `symbols` / `transitive`、`forbid_pattern` 或 `forbid_query` + `language`、`hint`），自动排除 `entry` 自身、自动生成指向 `entry` 的修复提示，并在 `entry` 匹配 0 个文件时报错。
 - `graph`：`no_relative_parent`、多作用域 `layer_stacks`（`scope`、`exclude`、`allow_same_layer`、`can_import`）、兄弟域隔离 `isolate`（`exclude`、`allow_shared`）、循环依赖 `no_cycles`（`granularity: file | dir`、`exclude`）、禁导 `forbid_imports`（`except_from`、`symbols`、`ignore_type_only`、`transitive: true`）。
 - `structure`：`paths`、`exclude`、`forbid_dir_names`、`forbid_paths`（退役路径墓碑）、`max_files_per_dir`、`max_subdirs_per_dir`、`max_depth` 与目录级 `overrides`。
 - `docs`：可选的仓内路径防漂移检查（`paths`、`exclude`、`roots`、`ignore_patterns`），支持 `README.md`、`REVIEW.md`、`AGENTS.md`、`docs/**/*.md` 与项目 Skill，在 `--diff` 和 `--all` 模式下均生效并跳过代码块与非根路径词元。
@@ -156,7 +157,7 @@ size:
 - `size`：四态增量棘轮（`exclude_tests`、`max_file_lines`、`max_func_lines`、`max_cyclomatic`、`legacy_growth_limit`、`legacy_func_growth_limit`、`exclude` 与按路径分档的 `overrides`）。
 - `languages`：Monorepo 多 `tsconfig.json` 就近自动发现（或显式 `languages.typescript.tsconfig`）、Go `go.work`/`go.mod` 与仓内受限本地 `replace` 解析、Python `source_roots` 及内置 Rust crate 解析。
 - `pattern`：内置 `presets` 与自定义 `rules`（`regex` 或 Tree-sitter `query` + `language`），`--diff` 模式下支持多行 AST 跨度与块内纯删除锚点精确命中。
-- `radar`：`window_days`、`max_commits`、`dir_depth`、`fix_streak_threshold`、`top_hotspots`、`orphan_exclude`、`top_orphans`（输出零入度 `ORPHAN`、未命中 `STALE_IGNORE` 与冗余放宽 `STALE_OVERRIDE`）。
+- `radar`：`window_days`、`max_commits`、`dir_depth`、`fix_streak_threshold`、`top_hotspots`、`orphan_exclude`、`top_orphans`、`cross_domain_fix_threshold`、`top_cross_domain_fixes`、`bypass_min_wrapper_callers`、`bypass_ignore`、`top_bypasses`（输出零入度 `ORPHAN`、未命中 `STALE_IGNORE`、冗余放宽 `STALE_OVERRIDE`、跨兄弟域共现修复 `CROSS_DOMAIN_FIX` 与外部依赖原语旁路 `BYPASS`）。
 
 ## 行内抑制（`tea-guard:ignore`）
 

@@ -1,4 +1,6 @@
-use crate::config::RadarConfig;
+mod primitives;
+
+use crate::config::{GraphConfig, RadarConfig};
 use crate::model::{
     is_test_path, normalize_rel_path, CommitEntry, FileGrowthEntry, FixStreakAlert, HotspotEntry,
     ImportTarget, OrphanEntry, RadarInput, RadarReport, ZombieRule,
@@ -6,7 +8,7 @@ use crate::model::{
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-pub fn run_radar(cfg: &RadarConfig, input: &RadarInput) -> RadarReport {
+pub fn run_radar(cfg: &RadarConfig, graph: &GraphConfig, input: &RadarInput) -> RadarReport {
     let git_available = input.git_history.is_git_repo && input.git_history.has_commits;
     let mut warnings = Vec::new();
     if !input.git_history.is_git_repo {
@@ -53,6 +55,13 @@ pub fn run_radar(cfg: &RadarConfig, input: &RadarInput) -> RadarReport {
         (a.engine, &a.rule_id, &a.target).cmp(&(b.engine, &b.rule_id, &b.target))
     });
 
+    let (cross_domain_fix_count, cross_domain_fixes) = if git_available {
+        primitives::compute_cross_domain_fixes(cfg, graph, &input.git_history.commits)
+    } else {
+        (0, Vec::new())
+    };
+    let primitive_bypasses = primitives::compute_primitive_bypasses(cfg, graph, input);
+
     RadarReport {
         schema_version: 1,
         git_available,
@@ -69,6 +78,9 @@ pub fn run_radar(cfg: &RadarConfig, input: &RadarInput) -> RadarReport {
         orphan_files,
         stale_ignores,
         stale_overrides,
+        cross_domain_fix_count,
+        cross_domain_fixes,
+        primitive_bypasses,
     }
 }
 
