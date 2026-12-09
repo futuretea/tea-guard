@@ -134,13 +134,13 @@ jobs:
             7z a "dist/archives/${ARCHIVE_BASE}.zip" "./dist/bin/${TARGET}/${BIN}"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.id }}
           path: dist/bin/${{ matrix.target }}/${{ matrix.bin }}
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: archive-${{ matrix.id }}
           path: dist/archives/*
