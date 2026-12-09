@@ -1,11 +1,11 @@
 use super::types::{
-    default_true, CycleGranularity, DocsConfig, EffectiveConfig, GraphConfig, LanguagesConfig,
-    NoCyclesRule, PatternConfig, PluginConfig, RadarConfig, SizeConfig, SizeOverride,
-    StructureConfig, DEFAULT_PRESETS,
+    default_true, CoChangeRule, CycleGranularity, DocsConfig, EffectiveConfig, GraphConfig,
+    LanguagesConfig, NoCyclesRule, PatternConfig, PluginConfig, RadarConfig, SizeConfig,
+    SizeOverride, StructureConfig, DEFAULT_PRESETS,
 };
 use super::validate::{
-    validate_docs, validate_globs, validate_graph, validate_pattern_rules, validate_plugins,
-    validate_radar, validate_size, validate_structure,
+    validate_co_change, validate_docs, validate_globs, validate_graph, validate_pattern_rules,
+    validate_plugins, validate_radar, validate_size, validate_structure,
 };
 use crate::model::AppError;
 use serde::Deserialize;
@@ -54,6 +54,8 @@ struct RawConfig {
     #[serde(default)]
     docs: DocsConfig,
     #[serde(default)]
+    co_change: Vec<CoChangeRule>,
+    #[serde(default)]
     radar: RadarConfig,
 }
 
@@ -88,6 +90,7 @@ pub fn default_config() -> EffectiveConfig {
         },
         structure: StructureConfig::default(),
         docs: DocsConfig::default(),
+        co_change: Vec::new(),
         radar: RadarConfig::default(),
     }
 }
@@ -137,6 +140,7 @@ pub fn parse_config_str(
     validate_pattern_rules(&mut pattern.rules)?;
     validate_structure(&raw.structure)?;
     validate_docs(&raw.docs)?;
+    validate_co_change(&raw.co_change)?;
     validate_radar(&raw.radar)?;
     validate_plugins(&raw.plugins)?;
 
@@ -154,6 +158,7 @@ pub fn parse_config_str(
         pattern,
         structure: raw.structure,
         docs: raw.docs,
+        co_change: raw.co_change,
         radar: raw.radar,
     })
 }

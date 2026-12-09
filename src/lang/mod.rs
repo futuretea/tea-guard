@@ -335,4 +335,96 @@ export const run = (o: Opts) => (o.ok ? req.add(1, 2) : dyn);
         assert_eq!(fns_py.len(), 1);
         assert_eq!(fns_py[0].cyclomatic, 3);
     }
+
+    #[test]
+    fn go_mod_local_replace_resolves_internal_package_and_ignores_remote_or_escaping_replace() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("ext.go"), "package ext\n").unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("third_party/yaml.v3")).unwrap();
+        std::fs::create_dir_all(root.join("third_party/clip/sub")).unwrap();
+        std::fs::write(
+            root.join("go.mod"),
+            concat!(
+                "module example.com/app\n\n",
+                "replace gopkg.in/yaml.v3 => ./third_party/yaml.v3\n",
+                "replace (\n",
+                "  github.com/atotto/clipboard v0.1.4 => ./third_party/clip // comment\n",
+                "  example.com/remote => github.com/fork/remote v1.0.0\n",
+                "  example.com/escape => ../outside\n",
+                ")\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join("third_party/yaml.v3/yaml.go"), "package yaml\n").unwrap();
+        std::fs::write(root.join("third_party/clip/sub/clip.go"), "package sub\n").unwrap();
+        std::fs::write(
+            root.join("main.go"),
+            concat!(
+                "package main\n",
+                "import (\n",
+                "  \"gopkg.in/yaml.v3\"\n",
+                "  \"github.com/atotto/clipboard/sub\"\n",
+                "  \"example.com/remote\"\n",
+                "  \"example.com/escape\"\n",
+                ")\n",
+            ),
+        )
+        .unwrap();
+
+        let files = scan_repo(root, &[]).unwrap();
+        let ctx = ResolverContext::build(root, &files, &LanguagesConfig::default()).unwrap();
+        let parsed = parse_all(&files, &ctx);
+        let main = parsed.iter().find(|p| p.rel_path == "main.go").unwrap();
+        assert!(main.imports.iter().any(|e| e.target == ImportTarget::InternalPackage("third_party/yaml.v3".into())));
+        assert!(main.imports.iter().any(|e| e.target == ImportTarget::InternalPackage("third_party/clip/sub".into())));
+        assert!(main.imports.iter().any(|e| e.target == ImportTarget::External("example.com/remote".into())));
+        assert!(main.imports.iter().any(|e| e.target == ImportTarget::External("example.com/escape".into())));
+    }
+
+    #[test]
+    fn go_work_replace_overrides_go_mod_and_supports_parent_dotdot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("third_party/yaml.v3")).unwrap();
+        std::fs::create_dir_all(root.join("override_yaml")).unwrap();
+        std::fs::create_dir_all(root.join("svc")).unwrap();
+        std::fs::write(
+            root.join("go.mod"),
+            "module example.com/app\nreplace gopkg.in/yaml.v3 => ./third_party/yaml.v3\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("third_party/yaml.v3/yaml.go"), "package yaml\n").unwrap();
+        std::fs::write(root.join("override_yaml/yaml.go"), "package yaml\n").unwrap();
+        std::fs::write(root.join("main.go"), "package main\nimport \"gopkg.in/yaml.v3\"\n").unwrap();
+        std::fs::write(
+            root.join("svc/go.mod"),
+            "module example.com/svc\nreplace example.com/root => ..\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("svc/s.go"), "package svc\nimport \"example.com/root\"\n").unwrap();
+        std::fs::write(
+            root.join("go.work"),
+            "go 1.22\nuse (\n  .\n  ./svc\n)\nreplace gopkg.in/yaml.v3 => ./override_yaml\n",
+        )
+        .unwrap();
+
+        let files = scan_repo(root, &[]).unwrap();
+        let ctx = ResolverContext::build(root, &files, &LanguagesConfig::default()).unwrap();
+        let parsed = parse_all(&files, &ctx);
+        let main = parsed.iter().find(|p| p.rel_path == "main.go").unwrap();
+        assert!(
+            main.imports.iter().any(|e| e.target == ImportTarget::InternalPackage("override_yaml".into())),
+            "go.work replace must override go.mod replace: {:?}",
+            main.imports
+        );
+        let svc = parsed.iter().find(|p| p.rel_path == "svc/s.go").unwrap();
+        assert!(
+            svc.imports.iter().any(|e| e.target == ImportTarget::InternalPackage(".".into())),
+            "replace => .. from svc/go.mod should resolve to root '.': {:?}",
+            svc.imports
+        );
+    }
 }

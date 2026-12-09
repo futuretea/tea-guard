@@ -116,12 +116,21 @@ fn is_builtin_entrypoint(rel: &str, lang: &str, go_main_files: &BTreeSet<String>
     }
 }
 
+fn is_static_web_asset(norm: &str, fname: &str) -> bool {
+    let has_seg = |dir: &str| norm.split('/').any(|s| s == dir);
+    if has_seg("public") || has_seg("static") {
+        return true;
+    }
+    let is_plain_js = fname.ends_with(".js") || fname.ends_with(".mjs") || fname.ends_with(".cjs");
+    is_plain_js && has_seg("assets")
+}
+
 fn is_js_ts_entrypoint(norm: &str, fname: &str) -> bool {
     if fname.ends_with(".d.ts")
         || fname.contains(".config.")
         || fname.contains(".setup.")
-        || fname == "instrumentation.ts"
-        || fname == "instrumentation.js"
+        || matches!(fname, "instrumentation.ts" | "instrumentation.js")
+        || is_static_web_asset(norm, fname)
     {
         return true;
     }
@@ -141,8 +150,7 @@ fn is_js_ts_entrypoint(norm: &str, fname: &str) -> bool {
             | "default"
             | "middleware"
             | "proxy"
-    ) || norm.starts_with("pages/")
-        || norm.contains("/pages/")
+    ) || norm.split('/').any(|s| s == "pages")
 }
 
 fn normalize_pkg_dir(pkg: &str) -> String {
@@ -313,242 +321,6 @@ fn compute_file_growth(cfg: &RadarConfig, input: &RadarInput) -> Vec<FileGrowthE
     growth
 }
 
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::{
-        CommitEntry, EngineKind, GitHistory, IgnoreDirective, RuleMatchCount, UnresolvedImport,
-    };
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn detects_fix_streak_hotspots_zombie_rules_ignores_and_unresolved() {
-        let cfg = RadarConfig::default();
-        let file_lines = BTreeMap::from([("src/db/repo.ts".into(), 400), ("src/ui/btn.ts".into(), 50)]);
-        let input = RadarInput {
-            file_lines,
-            rule_matches: vec![
-                RuleMatchCount { rule_id: "active-rule".into(), engine: EngineKind::Pattern, glob: "src/**/*.ts".into(), matched_files: 2 },
-                RuleMatchCount { rule_id: "dead-rule".into(), engine: EngineKind::Graph, glob: "legacy/**/*.ts".into(), matched_files: 0 },
-            ],
-            ignores: vec![IgnoreDirective {
-                file: "src/db/repo.ts".into(),
-                comment_line: 10,
-                target_line: Some(11),
-                rule_id: "size/file-lines".into(),
-                reason: "generated sql".into(),
-            }],
-            unresolved_imports: vec![UnresolvedImport {
-                file: "src/db/repo.ts".into(),
-                line: 2,
-                specifier: "dyn".into(),
-                reason: "dynamic import".into(),
-            }],
-            git_history: GitHistory {
-                is_git_repo: true,
-                has_commits: true,
-                commits: vec![
-                    CommitEntry {
-                        hash: "c3".into(),
-                        subject: "fix(db): retry deadlock".into(),
-                        is_fix: true,
-                        files: vec![("src/db/repo.ts".into(), 20, 5)],
-                    },
-                    CommitEntry {
-                        hash: "c2".into(),
-                        subject: "fix(db): null check".into(),
-                        is_fix: true,
-                        files: vec![("src/db/repo.ts".into(), 15, 2)],
-                    },
-                    CommitEntry {
-                        hash: "c1".into(),
-                        subject: "fix: connection leak".into(),
-                        is_fix: true,
-                        files: vec![("src/db/repo.ts".into(), 10, 1)],
-                    },
-                    CommitEntry {
-                        hash: "c0".into(),
-                        subject: "feat: button".into(),
-                        is_fix: false,
-                        files: vec![("src/ui/btn.ts".into(), 50, 0)],
-                    },
-                ],
-            },
-            ..Default::default()
-        };
-
-        let report = run_radar(&cfg, &input);
-        assert_eq!(report.schema_version, 1);
-        assert!(report.git_available);
-        assert_eq!(report.hotspots[0].file, "src/db/repo.ts");
-        assert_eq!(report.hotspots[0].touches, 3);
-        assert_eq!(report.hotspots[0].score, 1200);
-        assert_eq!(report.fix_streak_alerts.len(), 1);
-        assert_eq!(report.fix_streak_alerts[0].directory, "src/db");
-        assert_eq!(report.fix_streak_alerts[0].consecutive_fixes, 3);
-        assert_eq!(report.zombie_rules.len(), 1);
-        assert_eq!(report.zombie_rules[0].rule_id, "dead-rule");
-        assert_eq!(report.ignore_count, 1);
-        assert_eq!(report.ignores_by_rule.get("size/file-lines"), Some(&1));
-        assert_eq!(report.unresolved_import_count, 1);
-    }
-
-    #[test]
-    fn degrades_gracefully_when_git_unavailable() {
-        let cfg = RadarConfig::default();
-        let input = RadarInput {
-            git_history: GitHistory {
-                is_git_repo: false,
-                has_commits: false,
-                commits: Vec::new(),
-            },
-            rule_matches: vec![RuleMatchCount {
-                rule_id: "orphan".into(),
-                engine: EngineKind::Pattern,
-                glob: "none/**".into(),
-                matched_files: 0,
-            }],
-            ..Default::default()
-        };
-
-        let report = run_radar(&cfg, &input);
-        assert_eq!(report.schema_version, 1);
-        assert!(!report.git_available);
-        assert!(!report.warnings.is_empty());
-        assert_eq!(report.zombie_rules.len(), 1);
-    }
-
-    fn mk_commit(hash: &str, subject: &str, is_fix: bool, files: Vec<(&str, usize, usize)>) -> CommitEntry {
-        CommitEntry {
-            hash: hash.into(),
-            subject: subject.into(),
-            is_fix,
-            files: files.into_iter().map(|(p, a, d)| (p.into(), a, d)).collect(),
-        }
-    }
-
-    #[test]
-    fn fix_streak_resets_on_non_fix_commit_and_counts_each_commit_once_per_dir() {
-        let cfg = RadarConfig::default();
-        let input = RadarInput {
-            git_history: GitHistory {
-                is_git_repo: true,
-                has_commits: true,
-                commits: vec![
-                    mk_commit("c5", "fix: patch a+b", true, vec![("src/db/a.ts", 2, 1), ("src/db/b.ts", 1, 0)]),
-                    mk_commit("c4", "fix: patch a", true, vec![("src/db/a.ts", 3, 1)]),
-                    mk_commit("c3", "feat: schema", false, vec![("src/db/a.ts", 10, 0)]),
-                    mk_commit("c2", "fix: older 1", true, vec![("src/db/a.ts", 5, 0)]),
-                    mk_commit("c1", "fix: older 2", true, vec![("src/db/a.ts", 5, 0)]),
-                    mk_commit("r3", "fix: root 3", true, vec![("Cargo.toml", 1, 0)]),
-                    mk_commit("r2", "fix: root 2", true, vec![("Cargo.toml", 1, 0)]),
-                    mk_commit("r1", "fix: root 1", true, vec![("Cargo.toml", 1, 0)]),
-                ],
-            },
-            ..Default::default()
-        };
-
-        let report = run_radar(&cfg, &input);
-        assert_eq!(report.fix_streak_alerts.len(), 1);
-        let alert = &report.fix_streak_alerts[0];
-        assert_eq!((alert.directory.as_str(), alert.consecutive_fixes, alert.recent_commits.len()), (".", 3, 3));
-    }
-
-    #[test]
-    fn large_file_growth_ranks_positive_net_growth_and_truncates() {
-        let cfg = RadarConfig { top_hotspots: 2, ..RadarConfig::default() };
-        let input = RadarInput {
-            file_lines: BTreeMap::from([("src/a.ts".into(), 120), ("src/b.ts".into(), 200), ("src/c.ts".into(), 90)]),
-            git_history: GitHistory {
-                is_git_repo: true,
-                has_commits: true,
-                commits: vec![
-                    mk_commit("c2", "feat: grow", false, vec![("src/b.ts", 40, 10), ("src/a.ts", 30, 0)]),
-                    mk_commit("c1", "refactor: trim", false, vec![("src/c.ts", 5, 20), ("src/z.ts", 50, 0)]),
-                ],
-            },
-            ..Default::default()
-        };
-
-        let report = run_radar(&cfg, &input);
-        assert_eq!(report.large_file_growth.len(), 2);
-        assert_eq!(
-            (&report.large_file_growth[0].file, report.large_file_growth[0].net_lines_added, report.large_file_growth[0].current_loc),
-            (&"src/z.ts".to_string(), 50, 0)
-        );
-        assert_eq!(
-            (&report.large_file_growth[1].file, report.large_file_growth[1].net_lines_added, report.large_file_growth[1].current_loc),
-            (&"src/a.ts".to_string(), 30, 120)
-        );
-
-        let no_commits = RadarInput {
-            git_history: GitHistory { is_git_repo: true, has_commits: false, commits: Vec::new() },
-            ..Default::default()
-        };
-        let empty = run_radar(&cfg, &no_commits);
-        assert!(!empty.git_available);
-        assert_eq!(empty.warnings, vec!["Git repository has no commits yet; skipping Git history metrics."]);
-    }
-
-    #[test]
-    fn detects_orphan_modules_respecting_go_packages_rust_mods_and_entrypoints() {
-        use crate::model::{ImportEdge, SourceFileMeta};
-        let cfg = RadarConfig {
-            orphan_exclude: vec!["src/plugin_entry.ts".into()],
-            ..RadarConfig::default()
-        };
-        let input = RadarInput {
-            source_files: vec![
-                SourceFileMeta { file: "src/index.ts".into(), loc: 10, language: "typescript".into() },
-                SourceFileMeta { file: "src/used.ts".into(), loc: 40, language: "typescript".into() },
-                SourceFileMeta { file: "src/dead.ts".into(), loc: 80, language: "typescript".into() },
-                SourceFileMeta { file: "src/plugin_entry.ts".into(), loc: 20, language: "typescript".into() },
-                SourceFileMeta { file: "pkg/db/conn.go".into(), loc: 50, language: "go".into() },
-                SourceFileMeta { file: "client.go".into(), loc: 45, language: "go".into() },
-                SourceFileMeta { file: "pkg/unused/old.go".into(), loc: 60, language: "go".into() },
-                SourceFileMeta { file: "src/sub.rs".into(), loc: 30, language: "rust".into() },
-            ],
-            import_edges: vec![
-                ImportEdge {
-                    from_file: "src/index.ts".into(),
-                    from_pkg: None,
-                    is_external_test_pkg: false,
-                    target: ImportTarget::InternalFile("src/used.ts".into()),
-                    raw_specifier: "./used".into(),
-                    line: 1,
-                    symbols: vec![],
-                    is_type_only: false,
-                    is_relative_parent: false,
-                },
-                ImportEdge {
-                    from_file: "cmd/app/main.go".into(),
-                    from_pkg: Some("cmd/app".into()),
-                    is_external_test_pkg: false,
-                    target: ImportTarget::InternalPackage("pkg/db".into()),
-                    raw_specifier: "example.com/pkg/db".into(),
-                    line: 3,
-                    symbols: vec![],
-                    is_type_only: false,
-                    is_relative_parent: false,
-                },
-                ImportEdge {
-                    from_file: "cmd/app/main.go".into(),
-                    from_pkg: Some("cmd/app".into()),
-                    is_external_test_pkg: false,
-                    target: ImportTarget::InternalPackage(".".into()),
-                    raw_specifier: "example.com".into(),
-                    line: 4,
-                    symbols: vec![],
-                    is_type_only: false,
-                    is_relative_parent: false,
-                },
-            ],
-            rust_mod_targets: BTreeSet::from(["src/sub.rs".to_string()]),
-            ..Default::default()
-        };
-        let report = run_radar(&cfg, &input);
-        assert_eq!(report.orphan_count, 2, "got: {:?}", report.orphan_files);
-        assert_eq!(report.orphan_files[0].file, "src/dead.ts");
-        assert_eq!(report.orphan_files[1].file, "pkg/unused/old.go");
-    }
-}
+mod tests;

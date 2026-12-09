@@ -319,6 +319,27 @@ pub struct DocsConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CoChangeRule {
+    pub id: String,
+    pub when: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub when_matching: Option<String>,
+    pub require: Vec<String>,
+    #[serde(default)]
+    pub require_all: bool,
+    #[serde(default = "default_error_severity")]
+    pub severity: Severity,
+    pub message: String,
+    #[serde(default)]
+    pub why: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RadarConfig {
     #[serde(default = "default_window_days")]
     pub window_days: usize,
@@ -365,6 +386,7 @@ pub struct EffectiveConfig {
     pub pattern: PatternConfig,
     pub structure: StructureConfig,
     pub docs: DocsConfig,
+    pub co_change: Vec<CoChangeRule>,
     pub radar: RadarConfig,
 }
 

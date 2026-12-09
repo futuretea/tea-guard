@@ -28,11 +28,12 @@ graph:
           can_import: ["model", "src/config/**", "lang"]
         - name: engine
           paths:
+            - "src/engine/co_change.rs"
             - "src/engine/docs.rs"
             - "src/engine/graph/**"
             - "src/engine/pattern/**"
             - "src/engine/plugin.rs"
-            - "src/engine/radar.rs"
+            - "src/engine/radar/**"
             - "src/engine/size/**"
             - "src/engine/structure/**"
           allow_same_layer: false
@@ -41,23 +42,24 @@ graph:
           paths: ["src/cli/**", "src/output/**"]
           can_import: ["model", "cli-output"]
         - name: app
-          paths: ["src/app.rs"]
+          paths: ["src/app/**"]
 
   forbid_imports:
     - name: engine-mod-isolated
       from:
+        - "src/engine/co_change.rs"
         - "src/engine/docs.rs"
         - "src/engine/graph/**"
         - "src/engine/pattern/**"
         - "src/engine/plugin.rs"
-        - "src/engine/radar.rs"
+        - "src/engine/radar/**"
         - "src/engine/size/**"
         - "src/engine/structure/**"
       to:
         - "src/fs/**"
         - "src/cli/**"
         - "src/output/**"
-        - "src/app.rs"
+        - "src/app/**"
       why: "L3 engines stay pure and isolated from fs, cli, output, and app."
 
 structure:
@@ -68,6 +70,15 @@ structure:
 
 docs:
   paths: ["README.md"]
+
+co_change:
+  - id: release-version-sync
+    when: ["Cargo.toml"]
+    when_matching: '^version\s*='
+    require: ["npm/tea-guard/package.json"]
+    message: "Version change in Cargo.toml must also update npm/tea-guard/package.json"
+    why: "Release CI validates that Cargo.toml and npm wrapper package versions match."
+    hint: "Update `version` and `optionalDependencies` in npm/tea-guard/package.json."
 
 size:
   enabled: true
@@ -86,11 +97,12 @@ pattern:
     - id: hard-redline-no-command-in-core
       paths:
         - "src/lang/**"
+        - "src/engine/co_change.rs"
         - "src/engine/docs.rs"
         - "src/engine/graph/**"
         - "src/engine/size/**"
         - "src/engine/pattern/**"
-        - "src/engine/radar.rs"
+        - "src/engine/radar/**"
         - "src/engine/structure/**"
       regex: "(std::process::Command|Command::new)"
       message: "Core language parsers and built-in engines must not invoke external processes (Hard Redline 1)."

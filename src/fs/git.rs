@@ -48,10 +48,12 @@ pub fn load_diff_baseline(
     repo_root: &Path,
     base_ref: &str,
     scanned_files: &[FileSnapshot],
+    extra_excludes: &[String],
 ) -> Result<DiffBaseline, AppError> {
     if !is_git_repo(repo_root) {
         return Err(AppError::Git("target directory is not a git repository".into()));
     }
+    let excluder = super::PathExcluder::new(extra_excludes)?;
     let resolved_sha = resolve_commit_sha(repo_root, base_ref)?;
     let scanned_map: HashMap<&str, &FileSnapshot> =
         scanned_files.iter().map(|f| (f.rel_path.as_str(), f)).collect();
@@ -62,7 +64,7 @@ pub fn load_diff_baseline(
         ..Default::default()
     };
 
-    collect_changed_status(repo_root, &resolved_sha, &scanned_map, &mut baseline)?;
+    collect_changed_status(repo_root, &resolved_sha, &scanned_map, &excluder, &mut baseline)?;
     collect_untracked_files(repo_root, &scanned_map, &mut baseline)?;
     collect_diff_hunks(repo_root, &resolved_sha, &scanned_map, &mut baseline)?;
     load_base_snapshots(repo_root, &resolved_sha, &mut baseline);
@@ -73,6 +75,7 @@ fn collect_changed_status(
     repo_root: &Path,
     resolved_sha: &str,
     scanned_map: &HashMap<&str, &FileSnapshot>,
+    excluder: &super::PathExcluder,
     baseline: &mut DiffBaseline,
 ) -> Result<(), AppError> {
     let status_out = Command::new("git")
@@ -94,7 +97,13 @@ fn collect_changed_status(
         let status = parts.next().unwrap_or("").trim();
         let Some(raw) = parts.next() else { continue };
         let rel = normalize_rel_path(raw.trim());
-        if status.starts_with('D') || !scanned_map.contains_key(rel.as_str()) {
+        if status.starts_with('D') {
+            if !rel.is_empty() && !excluder.is_excluded(&rel) {
+                baseline.deleted_files.insert(rel);
+            }
+            continue;
+        }
+        if !scanned_map.contains_key(rel.as_str()) {
             continue;
         }
         baseline.changed_files.insert(rel.clone());
@@ -143,20 +152,24 @@ fn collect_diff_hunks(
         .output()
         .map_err(|e| AppError::Git(format!("git diff -U0 failed: {e}")))?;
     if diff_out.status.success() {
-        let (hunks, deletions) =
-            parse_unified_diff_hunks(&String::from_utf8_lossy(&diff_out.stdout));
-        for (rel, ranges) in hunks {
+        let parsed = parse_unified_diff_hunks(&String::from_utf8_lossy(&diff_out.stdout));
+        for (rel, ranges) in parsed.hunks {
             if scanned_map.contains_key(rel.as_str()) {
                 baseline.changed_hunks.entry(rel).or_default().extend(ranges);
             }
         }
-        for (rel, anchors) in deletions {
+        for (rel, anchors) in parsed.deletions {
             if scanned_map.contains_key(rel.as_str()) {
                 baseline
                     .deletion_anchors
                     .entry(rel)
                     .or_default()
                     .extend(anchors);
+            }
+        }
+        for (rel, lines) in parsed.deleted_lines {
+            if scanned_map.contains_key(rel.as_str()) || baseline.deleted_files.contains(&rel) {
+                baseline.deleted_lines.entry(rel).or_default().extend(lines);
             }
         }
     }
@@ -191,36 +204,57 @@ enum ParsedHunk {
     DeletedAt(usize),
 }
 
-fn parse_unified_diff_hunks(
-    diff_text: &str,
-) -> (BTreeMap<String, Vec<LineRange>>, BTreeMap<String, Vec<usize>>) {
-    let mut hunks: BTreeMap<String, Vec<LineRange>> = BTreeMap::new();
-    let mut deletions: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut current_file: Option<String> = None;
+#[derive(Default)]
+struct ParsedDiff {
+    hunks: BTreeMap<String, Vec<LineRange>>,
+    deletions: BTreeMap<String, Vec<usize>>,
+    deleted_lines: BTreeMap<String, Vec<String>>,
+}
+
+fn parse_unified_diff_hunks(diff_text: &str) -> ParsedDiff {
+    let mut out = ParsedDiff::default();
+    let mut current_new_file: Option<String> = None;
+    let mut current_old_file: Option<String> = None;
+    let mut in_hunk = false;
 
     for line in diff_text.lines() {
-        if let Some(rest) = line.strip_prefix("+++ ") {
-            if rest == "/dev/null" {
-                current_file = None;
-            } else {
-                let trimmed = rest.strip_prefix("b/").unwrap_or(rest).trim();
-                current_file = Some(normalize_rel_path(trimmed));
-            }
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+            current_old_file = None;
+            current_new_file = None;
+        } else if !in_hunk && line.starts_with("--- ") {
+            let rest = &line[4..];
+            current_old_file = (rest != "/dev/null")
+                .then(|| normalize_rel_path(rest.strip_prefix("a/").unwrap_or(rest).trim()));
+        } else if !in_hunk && line.starts_with("+++ ") {
+            let rest = &line[4..];
+            current_new_file = (rest != "/dev/null")
+                .then(|| normalize_rel_path(rest.strip_prefix("b/").unwrap_or(rest).trim()));
         } else if line.starts_with("@@ ") {
-            if let Some(ref file) = current_file {
+            in_hunk = true;
+            if let Some(ref file) = current_new_file {
                 match parse_hunk_new_range(line) {
                     Some(ParsedHunk::Added(range)) => {
-                        hunks.entry(file.clone()).or_default().push(range);
+                        out.hunks.entry(file.clone()).or_default().push(range);
                     }
                     Some(ParsedHunk::DeletedAt(anchor)) => {
-                        deletions.entry(file.clone()).or_default().push(anchor);
+                        out.deletions.entry(file.clone()).or_default().push(anchor);
                     }
                     None => {}
                 }
             }
+        } else if in_hunk {
+            if let Some(removed) = line.strip_prefix('-') {
+                if let Some(ref file) = current_old_file {
+                    out.deleted_lines
+                        .entry(file.clone())
+                        .or_default()
+                        .push(removed.to_string());
+                }
+            }
         }
     }
-    (hunks, deletions)
+    out
 }
 
 fn parse_hunk_new_range(header: &str) -> Option<ParsedHunk> {

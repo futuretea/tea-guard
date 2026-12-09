@@ -2,11 +2,11 @@
 
 Cross-language, single-binary repository entropy control and architecture gate CLI written in Rust.
 
-`tea-guard` enforces deterministic architectural boundaries, directory structure hygiene, doc/skill path drift checks, diff-aware size ratchets, high-confidence AST/regex rules, read-only anti-bloat Git entropy radar, and an opt-in external plugin protocol across **TypeScript/JavaScript**, **Go**, **Python**, and **Rust** — with **zero target language runtime dependencies** (no `node`, `tsc`, `go`, `python`, or `cargo` required).
+`tea-guard` enforces deterministic architectural boundaries, directory structure hygiene, doc/skill path drift checks, diff-mode co-change sync contracts, diff-aware size ratchets, high-confidence AST/regex rules, read-only anti-bloat Git entropy radar, and an opt-in external plugin protocol across **TypeScript/JavaScript**, **Go**, **Python**, and **Rust** — with **zero target language runtime dependencies** (no `node`, `tsc`, `go`, `python`, or `cargo` required).
 
 ## Core Guarantees
 
-1. **Zero external runtime for built-in engines**: `graph`, `structure`, `docs`, `size`, `pattern`, and `radar` run purely via embedded Tree-sitter grammars and local filesystem/Git metadata.
+1. **Zero external runtime for built-in engines**: `graph`, `structure`, `docs`, `co_change`, `size`, `pattern`, and `radar` run purely via embedded Tree-sitter grammars and local filesystem/Git metadata.
 2. **Fail-closed external plugin trust**: External commands declared in `tea-guard.yaml` are never executed silently. They require explicit local authorization (`tea-guard trust`) or an explicit CLI opt-in (`--trust-plugins`).
 3. **Zero-config defaults**: Running `tea-guard check` in any repository without `tea-guard.yaml` enables built-in diff-aware ratchets, new-cycle detection, and high-confidence test/code smell presets.
 4. **Conservative on static blind spots**: Dynamic imports, wildcard star imports, and Go dot-imports never cause false-positive failures in `check`; they are tracked in `--verbose` and `report`.
@@ -92,8 +92,9 @@ tea-guard trust
 - `graph`: `no_relative_parent`, multi-scope `layer_stacks` (`scope`, `exclude`, `allow_same_layer`, `can_import`), `isolate` (`exclude`, `allow_shared`), `no_cycles` (`granularity: file | dir`, `exclude`), `forbid_imports` (`except_from`, `symbols`, `ignore_type_only`, `transitive: true`).
 - `structure`: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths` (retired path tombstones), `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, and per-directory `overrides`.
 - `docs`: opt-in broken repository path link checker (`paths`, `exclude`, `roots`, `ignore_patterns`) across `README.md`, `REVIEW.md`, `AGENTS.md`, `docs/**/*.md`, and project skills; runs in both `--diff` and `--all` modes, skipping fenced code blocks and non-root prose tokens.
+- `co_change`: diff-mode cross-file sync contracts (`id`, `when`, `exclude`, optional `when_matching` regex on added/modified/removed diff lines, `require`, `require_all`) to keep derived artifacts, manifests, or migrations in sync when source files change or are deleted.
 - `size`: four-state diff ratchet (`exclude_tests`, `max_file_lines`, `max_func_lines`, `max_cyclomatic`, `legacy_growth_limit`, `legacy_func_growth_limit`, `exclude`, and per-path `overrides`).
-- `languages`: monorepo multi-`tsconfig.json` nearest-ancestor auto-discovery (or explicit `languages.typescript.tsconfig`), Go `go.work`/`go.mod`, Python `source_roots`, and built-in Rust crate resolution.
+- `languages`: monorepo multi-`tsconfig.json` nearest-ancestor auto-discovery (or explicit `languages.typescript.tsconfig`), Go `go.work`/`go.mod` with confined local `replace` resolution, Python `source_roots`, and built-in Rust crate resolution.
 - `pattern`: built-in `presets` and custom `rules` (`regex` or Tree-sitter `query` + `language`), diff-hunk scoped in `--diff` mode with multi-line AST span and pure-deletion-in-block detection.
 - `radar`: `window_days`, `max_commits`, `dir_depth`, `fix_streak_threshold`, `top_hotspots`, `orphan_exclude`, `top_orphans` (surfaces zero-in-degree `ORPHAN` modules, unused `STALE_IGNORE` directives, and redundant relaxing `STALE_OVERRIDE` entries).
 

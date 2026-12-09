@@ -25,10 +25,17 @@ const TEST_FILE_SUFFIXES: &[&str] = &[
     ".test.js",
     ".test.jsx",
     ".test.mjs",
+    ".test.cjs",
     ".spec.ts",
     ".spec.tsx",
     ".spec.js",
+    ".spec.jsx",
+    ".spec.mjs",
+    ".spec.cjs",
     ".cy.ts",
+    ".cy.tsx",
+    ".cy.js",
+    ".cy.jsx",
 ];
 
 pub fn is_test_path(rel_path: &str) -> bool {
@@ -76,13 +83,14 @@ impl fmt::Display for Severity {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum EngineKind {
     Graph,
     Size,
     Pattern,
     Structure,
     Docs,
+    CoChange,
     Plugin,
     Radar,
     Meta,
@@ -96,6 +104,7 @@ impl fmt::Display for EngineKind {
             EngineKind::Pattern => write!(f, "pattern"),
             EngineKind::Structure => write!(f, "structure"),
             EngineKind::Docs => write!(f, "docs"),
+            EngineKind::CoChange => write!(f, "co-change"),
             EngineKind::Plugin => write!(f, "plugin"),
             EngineKind::Radar => write!(f, "radar"),
             EngineKind::Meta => write!(f, "meta"),
@@ -320,8 +329,10 @@ pub struct DiffBaseline {
     pub has_commits: bool,
     pub changed_files: BTreeSet<String>,
     pub added_files: BTreeSet<String>,
+    pub deleted_files: BTreeSet<String>,
     pub changed_hunks: BTreeMap<String, Vec<LineRange>>,
     pub deletion_anchors: BTreeMap<String, Vec<usize>>,
+    pub deleted_lines: BTreeMap<String, Vec<String>>,
     pub base_contents: BTreeMap<String, String>,
     pub base_line_counts: BTreeMap<String, usize>,
 }

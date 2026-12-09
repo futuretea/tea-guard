@@ -42,12 +42,32 @@ impl GoResolverConfig {
             ),
         };
 
+        let canon_root = fs::canonicalize(repo_root).ok();
+
+        // Load go.work replaces first so workspace-level replaces override go.mod replaces.
+        let go_work_content = load_go_work_content(repo_root)?;
+        if let Some(ref content) = go_work_content {
+            let work_replaces = parse_replace_directives(content);
+            register_local_replaces(
+                repo_root,
+                canon_root.as_deref(),
+                "",
+                &work_replaces,
+                &mut seen,
+                &mut modules,
+            );
+        }
+
         if let Some(go_mod_path) = go_mod_opt {
-            if let Some(mod_path) = read_go_mod_module(&go_mod_path, explicit)? {
-                if seen.insert(mod_path.clone()) {
-                    modules.push(GoModule { mod_path, root_dir });
-                }
-            }
+            register_go_mod(
+                repo_root,
+                canon_root.as_deref(),
+                &go_mod_path,
+                &root_dir,
+                explicit,
+                &mut seen,
+                &mut modules,
+            )?;
         } else if explicit {
             return Err(AppError::Config(format!(
                 "configured go.mod not found: {}",
@@ -55,28 +75,14 @@ impl GoResolverConfig {
             )));
         }
 
-        if let Some(go_work_path) =
-            resolve_confined_file(repo_root, &repo_root.join("go.work"), "go.work")?
-        {
-            if let Ok(content) = fs::read_to_string(&go_work_path) {
-                for dir in parse_go_work_uses(&content) {
-                    if let Some(rel_dir) = join_rel_path("", &dir) {
-                        let sub_candidate = repo_root.join(&rel_dir).join("go.mod");
-                        if let Some(sub_mod) =
-                            resolve_confined_file(repo_root, &sub_candidate, "go.work module")?
-                        {
-                            if let Ok(Some(mod_path)) = read_go_mod_module(&sub_mod, false) {
-                                if seen.insert(mod_path.clone()) {
-                                    modules.push(GoModule {
-                                        mod_path,
-                                        root_dir: rel_dir,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if let Some(ref content) = go_work_content {
+            load_go_work_uses(
+                repo_root,
+                canon_root.as_deref(),
+                content,
+                &mut seen,
+                &mut modules,
+            )?;
         }
 
         modules.sort_by(|a, b| {
@@ -114,7 +120,79 @@ impl GoResolverConfig {
     }
 }
 
-fn read_go_mod_module(path: &Path, strict: bool) -> Result<Option<String>, AppError> {
+struct ParsedGoMod {
+    module: Option<String>,
+    local_replaces: Vec<(String, String)>,
+}
+
+fn register_go_mod(
+    repo_root: &Path,
+    canon_root: Option<&Path>,
+    go_mod_path: &Path,
+    root_dir: &str,
+    strict: bool,
+    seen: &mut HashSet<String>,
+    modules: &mut Vec<GoModule>,
+) -> Result<(), AppError> {
+    if let Some(parsed) = parse_go_mod_file(go_mod_path, strict)? {
+        if let Some(mod_path) = parsed.module {
+            if seen.insert(mod_path.clone()) {
+                modules.push(GoModule {
+                    mod_path,
+                    root_dir: root_dir.to_string(),
+                });
+            }
+        }
+        register_local_replaces(
+            repo_root,
+            canon_root,
+            root_dir,
+            &parsed.local_replaces,
+            seen,
+            modules,
+        );
+    }
+    Ok(())
+}
+
+fn load_go_work_content(repo_root: &Path) -> Result<Option<String>, AppError> {
+    let Some(go_work_path) =
+        resolve_confined_file(repo_root, &repo_root.join("go.work"), "go.work")?
+    else {
+        return Ok(None);
+    };
+    Ok(fs::read_to_string(&go_work_path).ok())
+}
+
+fn load_go_work_uses(
+    repo_root: &Path,
+    canon_root: Option<&Path>,
+    content: &str,
+    seen: &mut HashSet<String>,
+    modules: &mut Vec<GoModule>,
+) -> Result<(), AppError> {
+    for dir in parse_go_work_uses(content) {
+        if let Some(rel_dir) = join_rel_path("", &dir) {
+            let sub_candidate = repo_root.join(&rel_dir).join("go.mod");
+            if let Some(sub_mod) =
+                resolve_confined_file(repo_root, &sub_candidate, "go.work module")?
+            {
+                let _ = register_go_mod(
+                    repo_root,
+                    canon_root,
+                    &sub_mod,
+                    &rel_dir,
+                    false,
+                    seen,
+                    modules,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_go_mod_file(path: &Path, strict: bool) -> Result<Option<ParsedGoMod>, AppError> {
     let content = match fs::read_to_string(path) {
         Ok(c) => c,
         Err(err) if strict => {
@@ -125,18 +203,118 @@ fn read_go_mod_module(path: &Path, strict: bool) -> Result<Option<String>, AppEr
         }
         Err(_) => return Ok(None),
     };
+    let mut module = None;
     for line in content.lines() {
         let code = line.split("//").next().unwrap_or("").trim();
         if let Some(rest) = code.strip_prefix("module") {
             if rest.starts_with(char::is_whitespace) {
                 let mod_path = unquote_string(rest.trim());
                 if !mod_path.is_empty() {
-                    return Ok(Some(mod_path));
+                    module = Some(mod_path);
+                    break;
                 }
             }
         }
     }
-    Ok(None)
+    let local_replaces = parse_replace_directives(&content);
+    Ok(Some(ParsedGoMod {
+        module,
+        local_replaces,
+    }))
+}
+
+fn parse_replace_directives(content: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut in_block = false;
+    for line in content.lines() {
+        let code = line.split("//").next().unwrap_or("").trim();
+        if code.is_empty() {
+            continue;
+        }
+        if in_block {
+            if code.starts_with(')') {
+                in_block = false;
+                continue;
+            }
+            if let Some(pair) = parse_replace_entry(code.trim_end_matches(')')) {
+                out.push(pair);
+            }
+            if code.contains(')') {
+                in_block = false;
+            }
+            continue;
+        }
+        if let Some(rest) = code.strip_prefix("replace") {
+            let trimmed = rest.trim();
+            if let Some(after_paren) = trimmed.strip_prefix('(') {
+                if let Some(inner) = after_paren.strip_suffix(')') {
+                    if let Some(pair) = parse_replace_entry(inner) {
+                        out.push(pair);
+                    }
+                } else {
+                    in_block = true;
+                }
+            } else if rest.starts_with(char::is_whitespace) {
+                if let Some(pair) = parse_replace_entry(trimmed) {
+                    out.push(pair);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_replace_entry(entry: &str) -> Option<(String, String)> {
+    let (lhs, rhs) = entry.split_once("=>")?;
+    let old_mod = unquote_string(lhs.split_whitespace().next()?);
+    let mut rhs_tokens = rhs.split_whitespace();
+    let target = unquote_string(rhs_tokens.next()?);
+    // Remote module replacements carry a version token or lack a relative path prefix.
+    if old_mod.is_empty() || rhs_tokens.next().is_some() {
+        return None;
+    }
+    let is_local_rel = matches!(target.as_str(), "." | "..")
+        || target.starts_with("./")
+        || target.starts_with("../")
+        || target.starts_with(".\\")
+        || target.starts_with("..\\");
+    is_local_rel.then_some((old_mod, target))
+}
+
+fn register_local_replaces(
+    repo_root: &Path,
+    canon_root: Option<&Path>,
+    base_dir: &str,
+    replaces: &[(String, String)],
+    seen: &mut HashSet<String>,
+    modules: &mut Vec<GoModule>,
+) {
+    let Some(canon_root) = canon_root else {
+        return;
+    };
+    for (old_mod, rel_target) in replaces {
+        let normalized_target = rel_target.replace('\\', "/");
+        let Some(joined) = join_rel_path(base_dir, &normalized_target) else {
+            continue;
+        };
+        let cand_dir = if joined.is_empty() {
+            repo_root.to_path_buf()
+        } else {
+            repo_root.join(&joined)
+        };
+        let Ok(canon_dir) = fs::canonicalize(&cand_dir) else {
+            continue;
+        };
+        if !canon_dir.is_dir() || !canon_dir.starts_with(canon_root) {
+            continue;
+        }
+        if seen.insert(old_mod.clone()) {
+            modules.push(GoModule {
+                mod_path: old_mod.clone(),
+                root_dir: joined,
+            });
+        }
+    }
 }
 
 fn parse_go_work_uses(content: &str) -> Vec<String> {

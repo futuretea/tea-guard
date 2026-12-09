@@ -200,24 +200,27 @@ mod tests {
         let repo = init_temp_git_repo();
         std::fs::create_dir_all(repo.path().join("src")).unwrap();
         std::fs::write(repo.path().join("src/a.ts"), "line1\nline2\nline3\n").unwrap();
+        std::fs::write(repo.path().join("src/doomed.ts"), "export const d = 1;\n").unwrap();
         run_git(repo.path(), &["add", "."]);
         run_git(repo.path(), &["commit", "-m", "feat: initial"]);
 
-        // Modify line 2 and add an untracked file
+        // Modify line 2, delete doomed.ts, and add an untracked file
         std::fs::write(
             repo.path().join("src/a.ts"),
             "line1\nline2-mod\nline2-extra\nline3\n",
         )
         .unwrap();
+        std::fs::remove_file(repo.path().join("src/doomed.ts")).unwrap();
         std::fs::write(repo.path().join("src/new.ts"), "a\nb\n").unwrap();
 
         let scanned = scan_repo(repo.path(), &[]).unwrap();
-        let baseline = git::load_diff_baseline(repo.path(), "HEAD", &scanned).unwrap();
+        let baseline = git::load_diff_baseline(repo.path(), "HEAD", &scanned, &[]).unwrap();
         assert!(baseline.is_git_repo);
         assert!(baseline.has_commits);
         assert!(baseline.changed_files.contains("src/a.ts"));
         assert!(baseline.changed_files.contains("src/new.ts"));
         assert!(baseline.added_files.contains("src/new.ts"));
+        assert!(baseline.deleted_files.contains("src/doomed.ts"));
         assert!(!baseline.added_files.contains("src/a.ts"));
         assert_eq!(baseline.base_line_counts.get("src/a.ts"), Some(&3));
         assert!(baseline.is_line_changed("src/a.ts", 2));
@@ -227,7 +230,7 @@ mod tests {
         assert!(baseline.is_line_changed("src/new.ts", 2));
 
         // Invalid explicit base_ref returns AppError::Git
-        let err = git::load_diff_baseline(repo.path(), "nonexistent-ref-xyz", &scanned);
+        let err = git::load_diff_baseline(repo.path(), "nonexistent-ref-xyz", &scanned, &[]);
         assert!(matches!(err, Err(AppError::Git(_))));
     }
 

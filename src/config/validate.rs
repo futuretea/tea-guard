@@ -1,6 +1,6 @@
 use super::types::{
-    DocsConfig, GraphConfig, LayerStack, PatternRule, PluginConfig, RadarConfig, SizeConfig,
-    StructureConfig, MAX_PLUGIN_TIMEOUT_MS,
+    CoChangeRule, DocsConfig, GraphConfig, LayerStack, PatternRule, PluginConfig, RadarConfig,
+    SizeConfig, StructureConfig, MAX_PLUGIN_TIMEOUT_MS,
 };
 use crate::model::AppError;
 use globset::GlobBuilder;
@@ -296,5 +296,58 @@ pub(super) fn validate_docs(docs: &DocsConfig) -> Result<(), AppError> {
 
 pub(super) fn validate_radar(radar: &RadarConfig) -> Result<(), AppError> {
     validate_globs("radar.orphan_exclude", &radar.orphan_exclude)?;
+    Ok(())
+}
+
+pub(super) fn validate_co_change(rules: &[CoChangeRule]) -> Result<(), AppError> {
+    let mut seen_ids = HashSet::new();
+    for (i, rule) in rules.iter().enumerate() {
+        if rule.id.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`co_change[{i}].id` must not be empty"
+            )));
+        }
+        if !seen_ids.insert(rule.id.as_str()) {
+            return Err(AppError::Config(format!(
+                "duplicate co_change rule id '{}'",
+                rule.id
+            )));
+        }
+        if rule.when.is_empty() {
+            return Err(AppError::Config(format!(
+                "`co_change[{i}].when` (id '{}') must not be empty",
+                rule.id
+            )));
+        }
+        if rule.require.is_empty() {
+            return Err(AppError::Config(format!(
+                "`co_change[{i}].require` (id '{}') must not be empty",
+                rule.id
+            )));
+        }
+        if rule.message.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`co_change[{i}].message` (id '{}') must not be empty",
+                rule.id
+            )));
+        }
+        validate_globs(&format!("co_change[{i}].when"), &rule.when)?;
+        validate_globs(&format!("co_change[{i}].exclude"), &rule.exclude)?;
+        validate_globs(&format!("co_change[{i}].require"), &rule.require)?;
+        if let Some(ref re) = rule.when_matching {
+            if re.is_empty() {
+                return Err(AppError::Config(format!(
+                    "`co_change[{i}].when_matching` (id '{}') must not be empty",
+                    rule.id
+                )));
+            }
+            Regex::new(re).map_err(|err| {
+                AppError::Config(format!(
+                    "invalid regex in `co_change[{i}].when_matching` (id '{}'): {err}",
+                    rule.id
+                ))
+            })?;
+        }
+    }
     Ok(())
 }

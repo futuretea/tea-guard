@@ -1,12 +1,14 @@
-use crate::cli::{CheckArgs, Cli, Commands, InitArgs, ReportArgs};
-use crate::config::{self, DocsConfig, EffectiveConfig};
-use crate::engine::{docs, graph, pattern, plugin, radar, size, structure};
+mod init;
+
+use crate::cli::{CheckArgs, Cli, Commands, ReportArgs};
+use crate::config::{self, EffectiveConfig};
+use crate::engine::{co_change, docs, graph, pattern, plugin, radar, size, structure};
 use crate::fs::{self, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
     ignore_matches_diag, is_test_path, normalize_rel_path, sort_diagnostics, AppError, CheckReport,
-    Diagnostic, DiffBaseline, IgnoreDirective, ImportEdge, Language, RadarInput, RepoInitProfile,
-    Severity, SourceFileMeta, StaleIgnoreEntry, UnresolvedImport,
+    Diagnostic, DiffBaseline, IgnoreDirective, ImportEdge, Language, RadarInput, Severity,
+    SourceFileMeta, StaleIgnoreEntry, UnresolvedImport,
 };
 use crate::output;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -27,7 +29,7 @@ pub fn run_cli(cli: Cli) -> i32 {
         Commands::Check(args) => cmd_check(&repo_root, cli.config.as_deref(), &args),
         Commands::Report(args) => cmd_report(&repo_root, cli.config.as_deref(), &args),
         Commands::Trust => cmd_trust(&repo_root, cli.config.as_deref()),
-        Commands::Init(args) => cmd_init(&repo_root, &args),
+        Commands::Init(args) => init::cmd_init(&repo_root, &args),
     };
 
     match result {
@@ -59,17 +61,18 @@ fn resolve_diff_baseline(
     repo_root: &Path,
     args: &CheckArgs,
     files: &[crate::model::FileSnapshot],
+    extra_excludes: &[String],
     warnings: &mut Vec<String>,
 ) -> Result<(Option<DiffBaseline>, String, Option<String>), AppError> {
     if args.all {
         return Ok((None, "all".to_string(), None));
     }
     if let Some(ref rev) = args.diff {
-        let baseline = git::load_diff_baseline(repo_root, rev, files)?;
+        let baseline = git::load_diff_baseline(repo_root, rev, files, extra_excludes)?;
         return Ok((Some(baseline), "diff".to_string(), Some(rev.clone())));
     }
     if git::is_git_repo(repo_root) && git::has_commits(repo_root) {
-        let baseline = git::load_diff_baseline(repo_root, "HEAD", files)?;
+        let baseline = git::load_diff_baseline(repo_root, "HEAD", files, extra_excludes)?;
         Ok((Some(baseline), "diff".to_string(), Some("HEAD".to_string())))
     } else {
         warnings.push(
@@ -122,7 +125,7 @@ fn run_check_engines(
     plugin_ctx: &plugin::PluginRunContext<'_>,
 ) -> Result<(Vec<Diagnostic>, Vec<IgnoreDirective>), AppError> {
     let changed_set = baseline.map(|b| &b.changed_files);
-    let ((graph_res, size_res), (pattern_res, ((structure_res, docs_res), plugin_res))) = rayon::join(
+    let ((graph_res, size_res), (pattern_res, ((structure_res, (docs_res, co_change_res)), plugin_res))) = rayon::join(
         || {
             rayon::join(
                 || graph::run_graph(&cfg.graph, all_edges, changed_set),
@@ -137,7 +140,12 @@ fn run_check_engines(
                         || {
                             rayon::join(
                                 || structure::run_structure(repo_root, &cfg.structure, files),
-                                || docs::run_docs(repo_root, &cfg.docs, files),
+                                || {
+                                    rayon::join(
+                                        || docs::run_docs(repo_root, &cfg.docs, files),
+                                        || co_change::run_co_change(&cfg.co_change, files, baseline),
+                                    )
+                                },
                             )
                         },
                         || plugin::run_plugins(&cfg.plugins, plugin_ctx),
@@ -154,6 +162,7 @@ fn run_check_engines(
     raw_diags.extend(pattern_out.diagnostics);
     raw_diags.extend(structure_res?);
     raw_diags.extend(docs_res?);
+    raw_diags.extend(co_change_res?);
     raw_diags.extend(plugin_res?);
     Ok((raw_diags, pattern_out.ignores))
 }
@@ -167,7 +176,7 @@ fn cmd_check(
     let files = fs::scan_repo(repo_root, &cfg.exclude)?;
     let mut warnings = Vec::new();
     let (baseline, mode, diff_base) =
-        resolve_diff_baseline(repo_root, args, &files, &mut warnings)?;
+        resolve_diff_baseline(repo_root, args, &files, &cfg.exclude, &mut warnings)?;
 
     let resolver_ctx = ResolverContext::build(repo_root, &files, &cfg.languages)?;
     let parsed_files = lang::parse_all(&files, &resolver_ctx);
@@ -257,6 +266,7 @@ fn cmd_report(
     rule_matches.extend(pattern::collect_rule_matches(&cfg.pattern, &file_paths));
     rule_matches.extend(structure::collect_rule_matches(&cfg.structure, &file_paths));
     rule_matches.extend(docs::collect_rule_matches(&cfg.docs, &file_paths));
+    rule_matches.extend(co_change::collect_rule_matches(&cfg.co_change, &file_paths));
 
     let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(&files, &parsed_map);
     let (unresolved, all_edges, source_files, go_main_files) =
@@ -330,6 +340,19 @@ fn collect_parsed_radar_data(
     (unresolved, all_edges, source_files, go_main_files)
 }
 
+fn is_active_non_report_ignore(cfg: &EffectiveConfig, rule_id: &str) -> bool {
+    if let Some(pid) = rule_id.strip_prefix("plugin/") {
+        return cfg.plugins.iter().any(|p| p.id == pid);
+    }
+    if let Some(cid) = rule_id.strip_prefix("co-change/") {
+        return cfg
+            .co_change
+            .iter()
+            .any(|r| r.id == cid || r.id == rule_id);
+    }
+    rule_id == "*" && (!cfg.plugins.is_empty() || !cfg.co_change.is_empty())
+}
+
 fn collect_stale_ignores(
     repo_root: &Path,
     cfg: &EffectiveConfig,
@@ -360,9 +383,6 @@ fn collect_stale_ignores(
 
     let mut stale = Vec::new();
     for ig in ignores {
-        if ig.rule_id.starts_with("plugin/") || (ig.rule_id == "*" && !cfg.plugins.is_empty()) {
-            continue;
-        }
         if cfg.disabled.contains(&ig.rule_id) {
             stale.push(StaleIgnoreEntry {
                 file: ig.file.clone(),
@@ -370,6 +390,9 @@ fn collect_stale_ignores(
                 rule_id: ig.rule_id.clone(),
                 reason: "target rule is disabled".to_string(),
             });
+            continue;
+        }
+        if is_active_non_report_ignore(cfg, &ig.rule_id) {
             continue;
         }
         let matched = raw_diags
@@ -403,166 +426,3 @@ fn cmd_trust(repo_root: &Path, explicit_config: Option<&Path>) -> Result<(String
     Ok((msg, 0))
 }
 
-fn cmd_init(repo_root: &Path, args: &InitArgs) -> Result<(String, i32), AppError> {
-    use std::io::{ErrorKind, Write};
-    let target = repo_root.join("tea-guard.yaml");
-    let mut replace_existing = false;
-    match std::fs::symlink_metadata(&target) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(AppError::Config(
-                    "refusing to write through symlink at tea-guard.yaml".to_string(),
-                ));
-            }
-            if !args.force {
-                return Err(AppError::Config(
-                    "tea-guard.yaml already exists (pass --force to overwrite)".to_string(),
-                ));
-            }
-            replace_existing = true;
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(AppError::Io(format!(
-                "failed to inspect tea-guard.yaml: {e}"
-            )));
-        }
-    }
-    let profile = if args.minimal {
-        RepoInitProfile::default()
-    } else {
-        build_init_profile(repo_root)
-    };
-    let rendered = if args.minimal {
-        config::render_init_template().to_string()
-    } else {
-        config::render_smart_init(&profile)
-    };
-    if replace_existing {
-        let meta = std::fs::symlink_metadata(&target)
-            .map_err(|e| AppError::Io(format!("failed to inspect tea-guard.yaml: {e}")))?;
-        if meta.file_type().is_symlink() {
-            return Err(AppError::Config(
-                "refusing to write through symlink at tea-guard.yaml".to_string(),
-            ));
-        }
-        std::fs::remove_file(&target)
-            .map_err(|e| AppError::Io(format!("failed to replace tea-guard.yaml: {e}")))?;
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&target)
-        .map_err(|e| AppError::Io(format!("failed to create tea-guard.yaml: {e}")))?;
-    file.write_all(rendered.as_bytes())
-        .map_err(|e| AppError::Io(format!("failed to write tea-guard.yaml: {e}")))?;
-    let summary = config::format_init_summary(&profile, args.minimal);
-    Ok((format!("Created {}\n{summary}", target.display()), 0))
-}
-
-fn build_init_profile(repo_root: &Path) -> RepoInitProfile {
-    let Ok(files) = fs::scan_repo(repo_root, &[]) else {
-        return RepoInitProfile::default();
-    };
-    let (languages, code_roots, has_tests) = scan_init_basics(&files);
-    let (has_oversized_tsx, existing_cycles) = probe_init_parsed(repo_root, &files);
-    let doc_paths = detect_doc_paths(&files);
-    let broken_doc_files = probe_broken_docs(repo_root, &doc_paths, &files);
-
-    RepoInitProfile {
-        languages,
-        code_roots,
-        has_tests,
-        has_oversized_tsx,
-        doc_paths,
-        broken_doc_files,
-        existing_cycles,
-    }
-}
-
-fn scan_init_basics(files: &[crate::model::FileSnapshot]) -> (Vec<String>, Vec<String>, bool) {
-    let mut langs = BTreeSet::new();
-    let mut roots = BTreeSet::new();
-    let mut has_tests = false;
-    for f in files {
-        let rel = normalize_rel_path(&f.rel_path);
-        if is_test_path(&rel) {
-            has_tests = true;
-            continue;
-        }
-        if let Some(lang) = Language::from_path(&rel) {
-            langs.insert(lang.canonical_family().to_string());
-            if let Some((top, _)) = rel.split_once('/') {
-                if !top.starts_with('.') {
-                    roots.insert(top.to_string());
-                }
-            }
-        }
-    }
-    (langs.into_iter().collect(), roots.into_iter().collect(), has_tests)
-}
-
-fn probe_init_parsed(repo_root: &Path, files: &[crate::model::FileSnapshot]) -> (bool, usize) {
-    let Ok(ctx) = ResolverContext::build(repo_root, files, &config::LanguagesConfig::default()) else {
-        return (false, 0);
-    };
-    let parsed = lang::parse_all(files, &ctx);
-    let mut all_edges = Vec::new();
-    let mut has_oversized_tsx = false;
-    for pf in &parsed {
-        all_edges.extend(pf.imports.iter().cloned());
-        if matches!(pf.language, Language::Tsx | Language::Jsx)
-            && pf.functions.iter().any(|m| m.line_count > 80 || m.cyclomatic > 15)
-        {
-            has_oversized_tsx = true;
-        }
-    }
-    let default_cfg = config::default_config();
-    let existing_cycles = graph::run_graph(&default_cfg.graph, &all_edges, None)
-        .map_or(0, |d| d.len());
-    (has_oversized_tsx, existing_cycles)
-}
-
-fn probe_broken_docs(
-    repo_root: &Path,
-    doc_paths: &[String],
-    files: &[crate::model::FileSnapshot],
-) -> Vec<String> {
-    if doc_paths.is_empty() {
-        return Vec::new();
-    }
-    let probe_cfg = DocsConfig {
-        paths: doc_paths.to_vec(),
-        ..Default::default()
-    };
-    let mut broken = BTreeSet::new();
-    if let Ok(diags) = docs::run_docs(repo_root, &probe_cfg, files) {
-        for d in diags {
-            broken.insert(d.file);
-        }
-    }
-    broken.into_iter().collect()
-}
-
-fn detect_doc_paths(files: &[crate::model::FileSnapshot]) -> Vec<String> {
-    let rels: BTreeSet<String> = files.iter().map(|f| normalize_rel_path(&f.rel_path)).collect();
-    let mut out = Vec::new();
-    for single in ["README.md", "REVIEW.md", "AGENTS.md"] {
-        if rels.contains(single) {
-            out.push(single.to_string());
-        }
-    }
-    if rels
-        .iter()
-        .any(|p| p.starts_with("docs/") && p.ends_with(".md"))
-    {
-        out.push("docs/**/*.md".to_string());
-    }
-    if rels
-        .iter()
-        .any(|p| p.starts_with("skills/") && p.ends_with("/SKILL.md"))
-    {
-        out.push("skills/**/SKILL.md".to_string());
-    }
-    out
-}
