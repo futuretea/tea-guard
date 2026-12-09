@@ -3,3 +3,4 @@ pub mod pattern;
 pub mod plugin;
 pub mod radar;
 pub mod size;
+pub mod structure;

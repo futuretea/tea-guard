@@ -1,5 +1,6 @@
 use super::types::{
-    GraphConfig, LayerStack, PatternRule, PluginConfig, MAX_PLUGIN_TIMEOUT_MS,
+    GraphConfig, LayerStack, PatternRule, PluginConfig, SizeConfig, StructureConfig,
+    MAX_PLUGIN_TIMEOUT_MS,
 };
 use crate::model::AppError;
 use globset::GlobBuilder;
@@ -7,7 +8,7 @@ use regex::Regex;
 use std::collections::HashSet;
 
 const SUPPORTED_QUERY_LANGUAGES: &[&str] =
-    &["typescript", "tsx", "javascript", "jsx", "go", "python"];
+    &["typescript", "tsx", "javascript", "jsx", "go", "python", "rust"];
 
 pub(super) fn validate_glob(field: &str, pattern: &str) -> Result<(), AppError> {
     GlobBuilder::new(pattern)
@@ -44,6 +45,10 @@ pub(super) fn validate_graph(graph: &GraphConfig) -> Result<(), AppError> {
             )));
         }
         validate_globs(
+            &format!("graph.isolate[{i}].exclude"),
+            &rule.exclude,
+        )?;
+        validate_globs(
             &format!("graph.isolate[{i}].allow_shared"),
             &rule.allow_shared,
         )?;
@@ -51,6 +56,7 @@ pub(super) fn validate_graph(graph: &GraphConfig) -> Result<(), AppError> {
 
     for (i, rule) in graph.no_cycles.iter().enumerate() {
         validate_globs(&format!("graph.no_cycles[{i}].paths"), &rule.paths)?;
+        validate_globs(&format!("graph.no_cycles[{i}].exclude"), &rule.exclude)?;
     }
 
     for (i, rule) in graph.forbid_imports.iter().enumerate() {
@@ -69,6 +75,10 @@ fn validate_layer_stacks(stacks: &[LayerStack]) -> Result<(), AppError> {
         if let Some(scope) = &stack.scope {
             validate_glob(&format!("graph.layer_stacks[{i}].scope"), scope)?;
         }
+        validate_globs(
+            &format!("graph.layer_stacks[{i}].exclude"),
+            &stack.exclude,
+        )?;
         if stack.layers.is_empty() {
             return Err(AppError::Config(format!(
                 "`graph.layer_stacks[{i}].layers` must not be empty"
@@ -204,6 +214,54 @@ pub(super) fn validate_plugins(plugins: &[PluginConfig]) -> Result<(), AppError>
                 plugin.id, plugin.timeout_ms
             )));
         }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_size(size: &SizeConfig) -> Result<(), AppError> {
+    validate_globs("size.exclude", &size.exclude)?;
+    for (i, ov) in size.overrides.iter().enumerate() {
+        if ov.paths.is_empty() {
+            return Err(AppError::Config(format!(
+                "`size.overrides[{i}].paths` must not be empty"
+            )));
+        }
+        validate_globs(&format!("size.overrides[{i}].paths"), &ov.paths)?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_structure(structure: &StructureConfig) -> Result<(), AppError> {
+    validate_globs("structure.paths", &structure.paths)?;
+    validate_globs("structure.exclude", &structure.exclude)?;
+    validate_globs("structure.forbid_paths", &structure.forbid_paths)?;
+    for (i, pat) in structure.forbid_paths.iter().enumerate() {
+        let p = std::path::Path::new(pat);
+        if pat.trim().is_empty()
+            || p.is_absolute()
+            || p.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            return Err(AppError::Config(format!(
+                "`structure.forbid_paths[{i}]` ('{pat}') must be a repository-relative path without '..'"
+            )));
+        }
+    }
+    for (i, name) in structure.forbid_dir_names.iter().enumerate() {
+        if name.trim().is_empty() || name.contains('/') || name.contains('\\') {
+            return Err(AppError::Config(format!(
+                "`structure.forbid_dir_names[{i}]` ('{name}') must be a single non-empty directory name"
+            )));
+        }
+    }
+    for (i, ov) in structure.overrides.iter().enumerate() {
+        validate_glob(&format!("structure.overrides[{i}].path"), &ov.path)?;
     }
     Ok(())
 }

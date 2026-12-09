@@ -40,6 +40,7 @@ pub enum EngineKind {
     Graph,
     Size,
     Pattern,
+    Structure,
     Plugin,
     Radar,
     Meta,
@@ -51,6 +52,7 @@ impl fmt::Display for EngineKind {
             EngineKind::Graph => write!(f, "graph"),
             EngineKind::Size => write!(f, "size"),
             EngineKind::Pattern => write!(f, "pattern"),
+            EngineKind::Structure => write!(f, "structure"),
             EngineKind::Plugin => write!(f, "plugin"),
             EngineKind::Radar => write!(f, "radar"),
             EngineKind::Meta => write!(f, "meta"),
@@ -155,6 +157,7 @@ pub enum Language {
     Jsx,
     Go,
     Python,
+    Rust,
 }
 
 impl Language {
@@ -167,6 +170,7 @@ impl Language {
             "jsx" => Some(Language::Jsx),
             "go" => Some(Language::Go),
             "py" | "pyi" => Some(Language::Python),
+            "rs" => Some(Language::Rust),
             _ => None,
         }
     }
@@ -177,6 +181,7 @@ impl Language {
             Language::JavaScript | Language::Jsx => "javascript",
             Language::Go => "go",
             Language::Python => "python",
+            Language::Rust => "rust",
         }
     }
 }

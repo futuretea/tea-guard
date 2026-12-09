@@ -1,9 +1,11 @@
 use super::types::{
-    default_true, EffectiveConfig, GraphConfig, LanguagesConfig, NoCyclesRule, PatternConfig,
-    PluginConfig, RadarConfig, SizeConfig, DEFAULT_PRESETS,
+    default_true, CycleGranularity, EffectiveConfig, GraphConfig, LanguagesConfig, NoCyclesRule,
+    PatternConfig, PluginConfig, RadarConfig, SizeConfig, SizeOverride, StructureConfig,
+    DEFAULT_PRESETS,
 };
 use super::validate::{
-    validate_globs, validate_graph, validate_pattern_rules, validate_plugins,
+    validate_globs, validate_graph, validate_pattern_rules, validate_plugins, validate_size,
+    validate_structure,
 };
 use crate::model::AppError;
 use serde::Deserialize;
@@ -23,6 +25,7 @@ struct RawSizeConfig {
     legacy_growth_limit: Option<usize>,
     legacy_func_growth_limit: Option<usize>,
     exclude: Option<Vec<String>>,
+    overrides: Option<Vec<SizeOverride>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -46,6 +49,8 @@ struct RawConfig {
     #[serde(default)]
     pattern: PatternConfig,
     #[serde(default)]
+    structure: StructureConfig,
+    #[serde(default)]
     radar: RadarConfig,
 }
 
@@ -53,6 +58,8 @@ fn default_no_cycles_rule() -> NoCyclesRule {
     NoCyclesRule {
         name: "no-cycles".to_string(),
         paths: vec!["**/*".to_string()],
+        exclude: Vec::new(),
+        granularity: CycleGranularity::File,
         from_default: true,
     }
 }
@@ -76,6 +83,7 @@ pub fn default_config() -> EffectiveConfig {
             presets: DEFAULT_PRESETS.iter().map(|s| (*s).to_string()).collect(),
             rules: Vec::new(),
         },
+        structure: StructureConfig::default(),
         radar: RadarConfig::default(),
     }
 }
@@ -121,8 +129,9 @@ pub fn parse_config_str(
     };
 
     validate_globs("exclude", &raw.exclude)?;
-    validate_globs("size.exclude", &size.exclude)?;
+    validate_size(&size)?;
     validate_pattern_rules(&mut pattern.rules)?;
+    validate_structure(&raw.structure)?;
     validate_plugins(&raw.plugins)?;
 
     Ok(EffectiveConfig {
@@ -137,6 +146,7 @@ pub fn parse_config_str(
         graph,
         size,
         pattern,
+        structure: raw.structure,
         radar: raw.radar,
     })
 }
@@ -325,6 +335,9 @@ fn merge_size(
         }
         if let Some(v) = raw.exclude {
             size.exclude = v;
+        }
+        if let Some(v) = raw.overrides {
+            size.overrides = v;
         }
     } else if !extends_defaults {
         size.enabled = false;

@@ -71,6 +71,10 @@ pub struct ReportArgs {
     /// Include detailed unresolved import locations
     #[arg(long)]
     pub verbose: bool,
+
+    /// Exclude common test files from hotspot, growth, and fix-streak metrics
+    #[arg(long)]
+    pub exclude_tests: bool,
 }
 
 #[derive(Debug, Args)]

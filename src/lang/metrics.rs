@@ -87,7 +87,7 @@ pub fn extract_comments(root: Node<'_>, src: &str) -> Vec<CommentLine> {
     let mut comments = Vec::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
-        if node.kind() == "comment" {
+        if matches!(node.kind(), "comment" | "line_comment" | "block_comment") {
             let start_row = node.start_position().row;
             let first_inline = has_code_before_on_line(src, node.start_byte());
             for (offset, line_text) in node_text(node, src).lines().enumerate() {
@@ -143,44 +143,12 @@ pub(crate) struct TsPathAlias {
 }
 
 #[derive(Debug, Default, Clone)]
-pub(crate) struct TsResolverConfig {
+pub(crate) struct TsScopeConfig {
     pub base_url: Option<String>,
     pub aliases: Vec<TsPathAlias>,
 }
 
-impl TsResolverConfig {
-    pub fn load(repo_root: &Path, cfg: &TypeScriptLangConfig) -> Result<Self, AppError> {
-        let (path, explicit) = match &cfg.tsconfig {
-            Some(rel) => match resolve_confined_rel_path(
-                repo_root,
-                rel,
-                "languages.typescript.tsconfig",
-            )? {
-                Some(p) => (p, true),
-                None => {
-                    return Err(AppError::Config(format!(
-                        "configured tsconfig not found: {rel}"
-                    )));
-                }
-            },
-            None => {
-                if let Some(ts) =
-                    resolve_confined_file(repo_root, &repo_root.join("tsconfig.json"), "tsconfig.json")?
-                {
-                    (ts, false)
-                } else if let Some(js) =
-                    resolve_confined_file(repo_root, &repo_root.join("jsconfig.json"), "jsconfig.json")?
-                {
-                    (js, false)
-                } else {
-                    return Ok(Self::default());
-                }
-            }
-        };
-        let mut visited = HashSet::new();
-        Ok(load_tsconfig_chain(repo_root, &path, 0, &mut visited, explicit)?.finalize())
-    }
-
+impl TsScopeConfig {
     pub fn match_alias(&self, raw: &str) -> Option<&TsPathAlias> {
         self.aliases.iter().find(|a| {
             if a.has_wildcard {
@@ -194,6 +162,84 @@ impl TsResolverConfig {
     }
 }
 
+#[derive(Debug, Default, Clone)]
+pub(crate) struct TsResolverConfig {
+    explicit: Option<TsScopeConfig>,
+    /// Auto-discovered tsconfig scopes as `(dir_prefix, config)`, sorted longest prefix first.
+    scoped: Vec<(String, TsScopeConfig)>,
+}
+
+impl TsResolverConfig {
+    pub fn load(
+        repo_root: &Path,
+        scanned_files: &HashSet<String>,
+        cfg: &TypeScriptLangConfig,
+    ) -> Result<Self, AppError> {
+        if let Some(rel) = &cfg.tsconfig {
+            let path = resolve_confined_rel_path(
+                repo_root,
+                rel,
+                "languages.typescript.tsconfig",
+            )?
+            .ok_or_else(|| AppError::Config(format!("configured tsconfig not found: {rel}")))?;
+            let mut visited = HashSet::new();
+            let scope = load_tsconfig_chain(repo_root, &path, 0, &mut visited, true)?.finalize();
+            return Ok(Self { explicit: Some(scope), scoped: Vec::new() });
+        }
+
+        let mut by_dir: std::collections::BTreeMap<String, (bool, PathBuf)> =
+            std::collections::BTreeMap::new();
+        for rel in scanned_files {
+            let fname = rel.rsplit('/').next().unwrap_or(rel);
+            let is_ts = fname == "tsconfig.json";
+            if !is_ts && fname != "jsconfig.json" {
+                continue;
+            }
+            let dir = parent_dir(rel).to_string();
+            if is_ts || !by_dir.contains_key(&dir) {
+                by_dir.insert(dir, (is_ts, repo_root.join(rel)));
+            }
+        }
+        if !by_dir.contains_key("") {
+            for (name, is_ts) in [("tsconfig.json", true), ("jsconfig.json", false)] {
+                if let Some(p) = resolve_confined_file(repo_root, &repo_root.join(name), name)? {
+                    by_dir.insert(String::new(), (is_ts, p));
+                    break;
+                }
+            }
+        }
+
+        let mut scoped = Vec::new();
+        for (dir, (_, candidate)) in by_dir {
+            let Some(confined) = resolve_confined_file(repo_root, &candidate, "tsconfig.json")?
+            else {
+                continue;
+            };
+            let mut visited = HashSet::new();
+            let scope = load_tsconfig_chain(repo_root, &confined, 0, &mut visited, false)?.finalize();
+            if scope.base_url.is_some() || !scope.aliases.is_empty() {
+                scoped.push((dir, scope));
+            }
+        }
+        scoped.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        Ok(Self { explicit: None, scoped })
+    }
+
+    pub fn for_file(&self, from_file: &str) -> Option<&TsScopeConfig> {
+        if let Some(exp) = &self.explicit {
+            return Some(exp);
+        }
+        let norm = normalize_rel_path(from_file);
+        self.scoped.iter().find_map(|(dir, scope)| {
+            if dir.is_empty() || norm == *dir || norm.starts_with(&format!("{dir}/")) {
+                Some(scope)
+            } else {
+                None
+            }
+        })
+    }
+}
+
 #[derive(Default)]
 struct RawTsConfig {
     base_url: Option<String>,
@@ -202,7 +248,7 @@ struct RawTsConfig {
 }
 
 impl RawTsConfig {
-    fn finalize(self) -> TsResolverConfig {
+    fn finalize(self) -> TsScopeConfig {
         let base_for_paths = self.base_url.clone().or(self.paths_dir).unwrap_or_default();
         let mut aliases: Vec<TsPathAlias> = self
             .raw_paths
@@ -234,7 +280,7 @@ impl RawTsConfig {
                 .cmp(&a.prefix.len())
                 .then_with(|| a.prefix.cmp(&b.prefix))
         });
-        TsResolverConfig {
+        TsScopeConfig {
             base_url: self.base_url,
             aliases,
         }

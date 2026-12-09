@@ -24,6 +24,25 @@ const BUILTIN_EXCLUDED_LOCKFILES: &[&str] = &[
     "go.sum",
 ];
 
+pub struct PathExcluder {
+    extra: GlobSet,
+}
+
+impl PathExcluder {
+    pub fn new(extra_excludes: &[String]) -> Result<Self, AppError> {
+        Ok(Self {
+            extra: build_exclude_set(extra_excludes)?,
+        })
+    }
+
+    pub fn is_excluded(&self, rel_path: &str) -> bool {
+        let normalized = normalize_rel_path(rel_path);
+        normalized.is_empty()
+            || is_builtin_excluded_path(&normalized)
+            || self.extra.is_match(&normalized)
+    }
+}
+
 fn build_exclude_set(extra_excludes: &[String]) -> Result<GlobSet, AppError> {
     let mut builder = GlobSetBuilder::new();
     for pat in extra_excludes {
@@ -59,7 +78,7 @@ pub fn scan_repo(
     repo_root: &Path,
     extra_excludes: &[String],
 ) -> Result<Vec<FileSnapshot>, AppError> {
-    let exclude_set = build_exclude_set(extra_excludes)?;
+    let excluder = PathExcluder::new(extra_excludes)?;
     let mut walker_builder = WalkBuilder::new(repo_root);
     walker_builder
         .hidden(false)
@@ -87,7 +106,7 @@ pub fn scan_repo(
             Ok(r) => normalize_rel_path(&r.to_string_lossy()),
             Err(_) => continue,
         };
-        if rel.is_empty() || is_builtin_excluded_path(&rel) || exclude_set.is_match(&rel) {
+        if excluder.is_excluded(&rel) {
             continue;
         }
         candidates.push((rel, abs_path.to_path_buf()));

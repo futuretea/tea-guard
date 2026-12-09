@@ -1,12 +1,14 @@
 pub mod go;
 pub mod metrics;
 pub mod python;
+pub mod rust;
 pub mod typescript;
 
 use crate::config::LanguagesConfig;
 use crate::lang::go::{GoAdapter, GoResolverConfig};
 use crate::lang::metrics::{parse_tree, TsResolverConfig};
 use crate::lang::python::{PyResolverConfig, PythonAdapter};
+use crate::lang::rust::{RustAdapter, RustResolverConfig};
 use crate::lang::typescript::TypeScriptAdapter;
 use crate::model::{
     normalize_rel_path, AppError, CommentLine, FileSnapshot, FunctionMetric, ImportEdge, Language,
@@ -32,6 +34,7 @@ pub struct ResolverContext {
     pub(crate) ts: TsResolverConfig,
     pub(crate) go: GoResolverConfig,
     pub(crate) py: PyResolverConfig,
+    pub(crate) rust: RustResolverConfig,
 }
 
 impl ResolverContext {
@@ -44,14 +47,16 @@ impl ResolverContext {
             .iter()
             .map(|f| normalize_rel_path(&f.rel_path))
             .collect();
-        let ts = TsResolverConfig::load(repo_root, &cfg.typescript)?;
+        let ts = TsResolverConfig::load(repo_root, &scanned_files, &cfg.typescript)?;
         let go = GoResolverConfig::load(repo_root, &cfg.go)?;
         let py = PyResolverConfig::load(&cfg.python);
+        let rust = RustResolverConfig::build(&scanned_files);
         Ok(Self {
             scanned_files,
             ts,
             go,
             py,
+            rust,
         })
     }
 }
@@ -73,6 +78,7 @@ pub fn tree_sitter_language(lang: Language) -> tree_sitter::Language {
         Language::JavaScript | Language::Jsx => tree_sitter_javascript::LANGUAGE.into(),
         Language::Go => tree_sitter_go::LANGUAGE.into(),
         Language::Python => tree_sitter_python::LANGUAGE.into(),
+        Language::Rust => tree_sitter_rust::LANGUAGE.into(),
     }
 }
 
@@ -84,6 +90,7 @@ pub fn parse_file(file: &FileSnapshot, ctx: &ResolverContext) -> Option<ParsedFi
         }
         Language::Go => &GoAdapter,
         Language::Python => &PythonAdapter,
+        Language::Rust => &RustAdapter,
     };
     Some(adapter.parse_file(file, lang, ctx))
 }
@@ -109,6 +116,7 @@ pub fn extract_functions_from_str(rel_path: &str, content: &str) -> Vec<Function
         }
         Language::Go => go::extract_functions(root, content),
         Language::Python => python::extract_functions(root, content),
+        Language::Rust => rust::extract_functions(root, content),
     }
 }
 

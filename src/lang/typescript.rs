@@ -56,34 +56,36 @@ pub(crate) fn resolve_ts_specifier(
             .ok_or_else(|| "unresolved relative import".to_string());
     }
 
-    if let Some(alias) = ts.match_alias(raw) {
-        let capture = if alias.has_wildcard {
-            &raw[alias.prefix.len()..raw.len() - alias.suffix.len()]
-        } else {
-            ""
-        };
-        for tmpl in &alias.targets {
-            let expanded = if alias.has_wildcard {
-                tmpl.replacen('*', capture, 1)
+    if let Some(scope) = ts.for_file(from_file) {
+        if let Some(alias) = scope.match_alias(raw) {
+            let capture = if alias.has_wildcard {
+                &raw[alias.prefix.len()..raw.len() - alias.suffix.len()]
             } else {
-                tmpl.clone()
+                ""
             };
-            if let Some(found) =
-                join_rel_path("", &expanded).and_then(|c| probe_ts_file(&c, scanned))
-            {
-                return Ok(ImportTarget::InternalFile(found));
+            for tmpl in &alias.targets {
+                let expanded = if alias.has_wildcard {
+                    tmpl.replacen('*', capture, 1)
+                } else {
+                    tmpl.clone()
+                };
+                if let Some(found) =
+                    join_rel_path("", &expanded).and_then(|c| probe_ts_file(&c, scanned))
+                {
+                    return Ok(ImportTarget::InternalFile(found));
+                }
             }
+            return Err("unresolved tsconfig path alias".to_string());
         }
-        return Err("unresolved tsconfig path alias".to_string());
-    }
 
-    if let Some(found) = ts
-        .base_url
-        .as_deref()
-        .and_then(|base| join_rel_path(base, raw))
-        .and_then(|c| probe_ts_file(&c, scanned))
-    {
-        return Ok(ImportTarget::InternalFile(found));
+        if let Some(found) = scope
+            .base_url
+            .as_deref()
+            .and_then(|base| join_rel_path(base, raw))
+            .and_then(|c| probe_ts_file(&c, scanned))
+        {
+            return Ok(ImportTarget::InternalFile(found));
+        }
     }
 
     Ok(ImportTarget::External(raw.to_string()))

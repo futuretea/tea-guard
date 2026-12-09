@@ -166,25 +166,12 @@ mod tests {
     #[test]
     fn detects_fix_streak_hotspots_zombie_rules_ignores_and_unresolved() {
         let cfg = RadarConfig::default();
-        let mut file_lines = BTreeMap::new();
-        file_lines.insert("src/db/repo.ts".to_string(), 400);
-        file_lines.insert("src/ui/btn.ts".to_string(), 50);
-
+        let file_lines = BTreeMap::from([("src/db/repo.ts".into(), 400), ("src/ui/btn.ts".into(), 50)]);
         let input = RadarInput {
             file_lines,
             rule_matches: vec![
-                RuleMatchCount {
-                    rule_id: "active-rule".into(),
-                    engine: EngineKind::Pattern,
-                    glob: "src/**/*.ts".into(),
-                    matched_files: 2,
-                },
-                RuleMatchCount {
-                    rule_id: "dead-rule".into(),
-                    engine: EngineKind::Graph,
-                    glob: "legacy/**/*.ts".into(),
-                    matched_files: 0,
-                },
+                RuleMatchCount { rule_id: "active-rule".into(), engine: EngineKind::Pattern, glob: "src/**/*.ts".into(), matched_files: 2 },
+                RuleMatchCount { rule_id: "dead-rule".into(), engine: EngineKind::Graph, glob: "legacy/**/*.ts".into(), matched_files: 0 },
             ],
             ignores: vec![IgnoreDirective {
                 file: "src/db/repo.ts".into(),

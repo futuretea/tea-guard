@@ -107,6 +107,8 @@ pub struct LayerStack {
     pub name: String,
     #[serde(default)]
     pub scope: Option<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
     #[serde(default = "default_true")]
     pub allow_same_layer: bool,
     pub layers: Vec<LayerDef>,
@@ -118,9 +120,19 @@ pub struct IsolateRule {
     pub name: String,
     pub pattern: String,
     #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
     pub allow_shared: Vec<String>,
     #[serde(default)]
     pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CycleGranularity {
+    #[default]
+    File,
+    Dir,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +142,10 @@ pub struct NoCyclesRule {
     pub name: String,
     #[serde(default = "default_all_paths")]
     pub paths: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub granularity: CycleGranularity,
     #[serde(skip)]
     pub from_default: bool,
 }
@@ -147,6 +163,8 @@ pub struct ForbidImportRule {
     pub symbols: Vec<String>,
     #[serde(default)]
     pub ignore_type_only: bool,
+    #[serde(default)]
+    pub transitive: bool,
     #[serde(default)]
     pub why: Option<String>,
     #[serde(default)]
@@ -168,6 +186,22 @@ pub struct GraphConfig {
     pub forbid_imports: Vec<ForbidImportRule>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SizeOverride {
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub max_file_lines: Option<usize>,
+    #[serde(default)]
+    pub max_func_lines: Option<usize>,
+    #[serde(default)]
+    pub max_cyclomatic: Option<usize>,
+    #[serde(default)]
+    pub legacy_growth_limit: Option<usize>,
+    #[serde(default)]
+    pub legacy_func_growth_limit: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SizeConfig {
@@ -185,6 +219,8 @@ pub struct SizeConfig {
     pub legacy_func_growth_limit: usize,
     #[serde(default)]
     pub exclude: Vec<String>,
+    #[serde(default)]
+    pub overrides: Vec<SizeOverride>,
 }
 
 impl Default for SizeConfig {
@@ -197,8 +233,40 @@ impl Default for SizeConfig {
             legacy_growth_limit: 30,
             legacy_func_growth_limit: 10,
             exclude: Vec::new(),
+            overrides: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StructureDirOverride {
+    pub path: String,
+    #[serde(default)]
+    pub max_files: Option<usize>,
+    #[serde(default)]
+    pub max_subdirs: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StructureConfig {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub forbid_dir_names: Vec<String>,
+    #[serde(default)]
+    pub forbid_paths: Vec<String>,
+    #[serde(default)]
+    pub max_files_per_dir: Option<usize>,
+    #[serde(default)]
+    pub max_subdirs_per_dir: Option<usize>,
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+    #[serde(default)]
+    pub overrides: Vec<StructureDirOverride>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +341,7 @@ pub struct EffectiveConfig {
     pub graph: GraphConfig,
     pub size: SizeConfig,
     pub pattern: PatternConfig,
+    pub structure: StructureConfig,
     pub radar: RadarConfig,
 }
 

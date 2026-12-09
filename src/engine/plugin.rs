@@ -387,21 +387,11 @@ mod tests {
         let script = repo_a.path().join("check.sh");
         fs::write(&script, format!("#!/bin/sh\ntouch \"{}\"\nexit 0\n", probe.display())).unwrap();
 
-        let plugin = make_plugin(
-            "probe",
-            vec!["/bin/sh", script.to_str().unwrap()],
-            None,
-            PluginProtocol::ExitCode,
-        );
-
+        let plugin = make_plugin("probe", vec!["/bin/sh", script.to_str().unwrap()], None, PluginProtocol::ExitCode);
         // 1. Untrusted blocks and does NOT run script
         let ctx_untrusted = PluginRunContext {
-            repo_root: repo_a.path(),
-            mode: "diff",
-            diff_base: Some("HEAD"),
-            changed_files: &[],
-            trust_plugins: false,
-            ledger_path_override: Some(&ledger),
+            repo_root: repo_a.path(), mode: "diff", diff_base: Some("HEAD"),
+            changed_files: &[], trust_plugins: false, ledger_path_override: Some(&ledger),
         };
         let diags = run_plugins(std::slice::from_ref(&plugin), &ctx_untrusted).unwrap();
         assert_eq!(diags.len(), 1);

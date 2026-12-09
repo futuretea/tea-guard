@@ -178,6 +178,7 @@ fn compile_query_matcher(rule: &PatternRule, query_str: &str) -> Result<Compiled
         "jsx" => &[Language::Jsx],
         "go" => &[Language::Go],
         "python" => &[Language::Python],
+        "rust" => &[Language::Rust],
         other => return Err(AppError::Config(format!("unsupported language '{other}' in rule '{}'", rule.id))),
     };
     let primary_q = Query::new(&crate::lang::tree_sitter_language(targets[0]), query_str)

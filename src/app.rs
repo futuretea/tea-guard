@@ -1,6 +1,6 @@
 use crate::cli::{CheckArgs, Cli, Commands, InitArgs, ReportArgs};
 use crate::config::{self, EffectiveConfig};
-use crate::engine::{graph, pattern, plugin, radar, size};
+use crate::engine::{graph, pattern, plugin, radar, size, structure};
 use crate::fs::{self, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
@@ -123,6 +123,46 @@ fn filter_disabled_and_suppressed(
     (kept, suppressed_count)
 }
 
+fn run_check_engines(
+    repo_root: &Path,
+    cfg: &EffectiveConfig,
+    files: &[crate::model::FileSnapshot],
+    parsed_map: &HashMap<&str, &ParsedFile>,
+    all_edges: &[ImportEdge],
+    baseline: Option<&DiffBaseline>,
+    plugin_ctx: &plugin::PluginRunContext<'_>,
+) -> Result<(Vec<Diagnostic>, Vec<IgnoreDirective>), AppError> {
+    let changed_set = baseline.map(|b| &b.changed_files);
+    let ((graph_res, size_res), (pattern_res, (structure_res, plugin_res))) = rayon::join(
+        || {
+            rayon::join(
+                || graph::run_graph(&cfg.graph, all_edges, changed_set),
+                || size::run_size(&cfg.size, files, parsed_map, baseline),
+            )
+        },
+        || {
+            rayon::join(
+                || pattern::run_pattern(&cfg.pattern, files, parsed_map, baseline),
+                || {
+                    rayon::join(
+                        || structure::run_structure(repo_root, &cfg.structure, files),
+                        || plugin::run_plugins(&cfg.plugins, plugin_ctx),
+                    )
+                },
+            )
+        },
+    );
+
+    let mut raw_diags = Vec::new();
+    raw_diags.extend(graph_res?);
+    raw_diags.extend(size_res?);
+    let pattern_out = pattern_res?;
+    raw_diags.extend(pattern_out.diagnostics);
+    raw_diags.extend(structure_res?);
+    raw_diags.extend(plugin_res?);
+    Ok((raw_diags, pattern_out.ignores))
+}
+
 fn cmd_check(
     repo_root: &Path,
     explicit_config: Option<&Path>,
@@ -162,34 +202,22 @@ fn cmd_check(
         ledger_path_override: None,
     };
 
-    let changed_set = baseline.as_ref().map(|b| &b.changed_files);
-    let ((graph_res, size_res), (pattern_res, plugin_res)) = rayon::join(
-        || {
-            rayon::join(
-                || graph::run_graph(&cfg.graph, &all_edges, changed_set),
-                || size::run_size(&cfg.size, &files, &parsed_map, baseline.as_ref()),
-            )
-        },
-        || {
-            rayon::join(
-                || pattern::run_pattern(&cfg.pattern, &files, &parsed_map, baseline.as_ref()),
-                || plugin::run_plugins(&cfg.plugins, &plugin_ctx),
-            )
-        },
-    );
+    let (raw_diags, ignores) = run_check_engines(
+        repo_root,
+        &cfg,
+        &files,
+        &parsed_map,
+        &all_edges,
+        baseline.as_ref(),
+        &plugin_ctx,
+    )?;
 
-    let mut raw_diags = Vec::new();
-    raw_diags.extend(graph_res?);
-    raw_diags.extend(size_res?);
-    let pattern_out = pattern_res?;
-    raw_diags.extend(pattern_out.diagnostics);
-    raw_diags.extend(plugin_res?);
-
-    let (diagnostics, suppressed_count) =
-        filter_disabled_and_suppressed(&cfg, raw_diags, &pattern_out.ignores);
-
-    let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
-    let exit_code = if has_error { 1 } else { 0 };
+    let (diagnostics, suppressed_count) = filter_disabled_and_suppressed(&cfg, raw_diags, &ignores);
+    let exit_code = if diagnostics.iter().any(|d| d.severity == Severity::Error) {
+        1
+    } else {
+        0
+    };
 
     let report = CheckReport {
         schema_version: 1,
@@ -224,6 +252,7 @@ fn cmd_report(
     let file_paths: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
     let file_lines: BTreeMap<String, usize> = files
         .iter()
+        .filter(|f| !args.exclude_tests || !is_test_path(&f.rel_path))
         .map(|f| (f.rel_path.clone(), f.line_count))
         .collect();
 
@@ -231,6 +260,7 @@ fn cmd_report(
     rule_matches.extend(graph::collect_rule_matches(&cfg.graph, &file_paths));
     rule_matches.extend(size::collect_rule_matches(&cfg.size, &file_paths));
     rule_matches.extend(pattern::collect_rule_matches(&cfg.pattern, &file_paths));
+    rule_matches.extend(structure::collect_rule_matches(&cfg.structure, &file_paths));
 
     let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(&files, &parsed_map);
     let mut unresolved = Vec::new();
@@ -238,8 +268,14 @@ fn cmd_report(
         unresolved.extend(pf.unresolved_imports.iter().cloned());
     }
 
-    let git_history =
+    let excluder = fs::PathExcluder::new(&cfg.exclude)?;
+    let mut git_history =
         git::load_git_history(repo_root, cfg.radar.window_days, cfg.radar.max_commits);
+    for commit in &mut git_history.commits {
+        commit.files.retain(|(path, _, _)| {
+            !excluder.is_excluded(path) && (!args.exclude_tests || !is_test_path(path))
+        });
+    }
 
     let input = RadarInput {
         file_lines,
@@ -253,6 +289,33 @@ fn cmd_report(
     let report = radar::run_radar(&cfg.radar, &input);
     let rendered = output::render_radar(&report, args.format, args.verbose);
     Ok((rendered, 0))
+}
+
+const TEST_FILE_SUFFIXES: &[&str] = &[
+    "_test.go",
+    "_test.py",
+    "_test.rs",
+    ".test.ts",
+    ".test.tsx",
+    ".test.js",
+    ".test.jsx",
+    ".test.mjs",
+    ".spec.ts",
+    ".spec.tsx",
+    ".spec.js",
+    ".cy.ts",
+];
+
+fn is_test_path(rel_path: &str) -> bool {
+    let norm = crate::model::normalize_rel_path(rel_path);
+    let fname = norm.rsplit('/').next().unwrap_or(&norm);
+    if fname == "tests.rs"
+        || TEST_FILE_SUFFIXES.iter().any(|s| fname.ends_with(s))
+        || (fname.starts_with("test_") && fname.ends_with(".py"))
+    {
+        return true;
+    }
+    norm.split('/').any(|seg| matches!(seg, "tests" | "__tests__" | "testdata"))
 }
 
 fn cmd_trust(repo_root: &Path, explicit_config: Option<&Path>) -> Result<(String, i32), AppError> {

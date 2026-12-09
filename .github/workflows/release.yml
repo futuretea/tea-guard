@@ -56,10 +56,11 @@ jobs:
           fi
           echo "version=$CARGO_VER" >> "$GITHUB_OUTPUT"
 
-      - name: Clippy & tests
+      - name: Clippy, tests & self-dogfooding
         run: |
           cargo clippy --all-targets -- -D warnings
           cargo test
+          cargo run -- check --all
 
   build:
     needs: verify
