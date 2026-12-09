@@ -1,0 +1,219 @@
+# tea-guard
+
+[![CI](https://github.com/futuretea/tea-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/futuretea/tea-guard/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/%40futuretea%2Ftea-guard)](https://www.npmjs.com/package/@futuretea/tea-guard)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+[English](README.md) | **简体中文**
+
+基于 Rust 编写的跨语言、单二进制仓库控熵与架构门禁 CLI。
+
+`tea-guard` 原生支持 **TypeScript/JavaScript**、**Go**、**Python** 和 **Rust**，提供确定性架构依赖边界、目录结构卫生、文档/Skill 路径防漂移、diff 模式跨文件协同改动契约、增量体量与复杂度棘轮、高置信度 AST/正则规则、只读反膨胀 Git 熵雷达，以及默认拒绝的外部插件协议——且**零目标语言运行时依赖**（无需安装 `node`、`tsc`、`go`、`python` 或 `cargo`）。
+
+## 为什么需要 tea-guard？
+
+在高频迭代与 AI 辅助编码的仓库中，纯文字规范（如 `AGENTS.md`、`REVIEW.md`）在长上下文下容易被遗忘，而各仓库手写的自定义 lint 脚本往往脆弱且绑定单一语言。`tea-guard` 与各语言原生检查器（`tsc`、`golangci-lint`、`ruff`、`clippy`）互补，用一份声明式 `tea-guard.yaml` 守住**仓库级结构不变量**——速度快到每次改动都能运行，默认按 `git diff HEAD` 增量生效，老仓库无需推倒重来即可接入。完整设计理念见 [docs/why-entropy-control.md](docs/why-entropy-control.md)。
+
+## 核心保障
+
+1. **内置引擎零外部运行时**：`graph`、`structure`、`docs`、`co_change`、`size`、`pattern` 与 `radar` 完全依靠内置 Tree-sitter 语法解析器与本地文件系统/Git 元数据运行。
+2. **外部插件默认拒绝（fail-closed）**：`tea-guard.yaml` 中声明的外部命令绝不静默执行，必须经用户本地显式授权（`tea-guard trust`）或传入 CLI 标志（`--trust-plugins`）。
+3. **零配置开箱即用**：在没有 `tea-guard.yaml` 的任意仓库直接运行 `tea-guard check`，即自动启用内置增量体量棘轮、新增循环依赖拦截与高置信度代码/测试坏味道 preset。
+4. **静态盲区保守放行**：动态导入、通配星号导入与 Go dot-import 绝不在 `check` 中制造误报，仅在 `--verbose` 与 `report` 中如实披露。
+
+## 安装
+
+### npm / pnpm（推荐用于 JS/TS 仓库或快速试用）
+
+通过平台专属 `optionalDependencies` 分发预编译原生二进制，**零 `postinstall` 脚本**：
+
+```bash
+# 免安装直接运行
+npx @futuretea/tea-guard check
+
+# 或锁定版本安装为开发依赖
+pnpm add -D @futuretea/tea-guard
+pnpm exec tea-guard check
+```
+
+支持的预编译平台：`darwin-arm64`、`darwin-x64`、`linux-x64-gnu`、`linux-arm64-gnu`、`win32-x64-msvc`。
+
+### GitHub Releases（无需 Node.js，适合 Go / Python / CI 容器）
+
+从 [GitHub Releases](https://github.com/futuretea/tea-guard/releases) 下载对应平台压缩包并核验 `SHA256SUMS.txt`。
+
+### 从源码编译（Cargo）
+
+```bash
+cargo install --git https://github.com/futuretea/tea-guard
+# 或在本地克隆目录编译安装：
+cargo install --path .
+```
+
+## 快速上手
+
+```bash
+# 基于 HEAD 跑增量检查（支持零配置）
+tea-guard check
+
+# 跑全仓库检查并输出适合 Agent 消费的紧凑格式
+tea-guard check --all --format agent
+
+# 自动探测语言、测试与文档结构，生成开箱通过的 tea-guard.yaml
+tea-guard init
+
+# 跑只读熵体检报告（配置合法时恒定退出码 0）
+tea-guard report --format human
+
+# 为当前仓库配置的外部插件写入信任授权
+tea-guard trust
+```
+
+`tea-guard check --format agent` 输出示例：
+
+```text
+ERROR graph/layer/app-layers src/core/order.ts:4 | Layer 'core' in 'app-layers' cannot import layer 'api' ('src/api/http.ts')
+  hint: Only targets listed in 'core.can_import' are allowed
+SUMMARY mode=diff scanned=184 errors=1 warnings=0 suppressed=0 unresolved=0 exit=1
+```
+
+## `tea-guard.yaml` 配置示例
+
+```yaml
+version: 1
+
+graph:
+  layer_stacks:
+    - name: app-layers
+      scope: "src/**"
+      layers:
+        - name: core
+          paths: ["src/core/**"]
+          can_import: ["core"]
+        - name: service
+          paths: ["src/services/**"]
+          can_import: ["core", "service"]
+        - name: api
+          paths: ["src/api/**"]
+  isolate:
+    - name: feature-isolation
+      pattern: "src/features/*/**"
+      allow_shared: ["src/features/_shared/**"]
+  no_cycles:
+    - name: acyclic-dirs
+      paths: ["src/**"]
+      granularity: dir
+
+structure:
+  paths: ["src/**"]
+  forbid_dir_names: ["utils", "common", "misc"]
+  max_files_per_dir: 15
+  max_depth: 5
+
+docs:
+  paths: ["README.md", "AGENTS.md", "docs/**/*.md"]
+
+co_change:
+  - id: schema-migration-sync
+    when: ["src/db/schema/**"]
+    require: ["migrations/**"]
+    message: "Database schema changed without adding a migration."
+
+size:
+  max_file_lines: 600
+  max_func_lines: 80
+  max_cyclomatic: 15
+  exclude_tests: true
+```
+
+## CLI 子命令与退出码
+
+| 命令 | 说明 |
+|------|------|
+| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json] [--trust-plugins] [--verbose]` | 执行规则门禁。在有提交历史的 Git 仓库中默认按 `--diff HEAD` 增量运行；无提交历史时自动回退为 `--all` 并提示。 |
+| `tea-guard report [--format human\|agent\|json] [--exclude-tests] [--verbose]` | 只读熵体检雷达（高频大文件热点、目录连续 `fix` 熔断、净增排行、僵尸规则、零入度孤岛模块、失效 `ignore`、冗余放宽 `override`、豁免统计与解析盲区）。永不执行外部插件。 |
+| `tea-guard trust` | 为当前仓库配置的外部插件计算 SHA-256 指纹并写入仓库外的用户信任账本（`0600` 原子写 JSON）。 |
+| `tea-guard init [--force] [--minimal]` | 自动探测仓库（语言、测试、文档、TSX 视图）生成开箱通过的 `tea-guard.yaml`（加 `--minimal` 生成静态样板）。文件已存在且未加 `--force` 时以退出码 `2` 拒绝覆盖。 |
+
+| 退出码 | 含义 |
+|--------|------|
+| `0` | 检查通过（无 `error` 级诊断），或 `report` / `trust` / `init` 执行成功。 |
+| `1` | 存在 `error` 级规则违规（含未授权插件 `plugin/untrusted` 或格式错误的 `meta/invalid-ignore`）。 |
+| `2` | 配置错误、无效的 YAML/glob/正则/Tree-sitter query、无效 `--diff` 引用、插件 `cwd` 越界、插件超时或插件 JSON 协议错误。 |
+
+## 配置项速览（`tea-guard.yaml`）
+
+> **v1.0 前提示**：配置 schema（`version: 1`）在 v1.0 前可能结合真实使用反馈演进，v1.0 起锁定兼容性。
+
+`tea-guard` 按顺序查找 `tea-guard.yaml`、`.tea-guard.yaml`，均不存在时启用内置默认规则（`extends_defaults: true`）。
+
+- `extends_defaults`：默认 `true`，继承内置 `size`（600/80/15/+30/+10）、增量 `graph/no-cycles` 以及 `pattern.presets`（`no-bare-to-throw`、`no-empty-catch`、`no-only-tests`）。
+- `disable`：关闭指定的 preset 或规则 ID（如 `no-bare-to-throw`、`size`、`graph/no-cycles`）。
+- `graph`：`no_relative_parent`、多作用域 `layer_stacks`（`scope`、`exclude`、`allow_same_layer`、`can_import`）、兄弟域隔离 `isolate`（`exclude`、`allow_shared`）、循环依赖 `no_cycles`（`granularity: file | dir`、`exclude`）、禁导 `forbid_imports`（`except_from`、`symbols`、`ignore_type_only`、`transitive: true`）。
+- `structure`：`paths`、`exclude`、`forbid_dir_names`、`forbid_paths`（退役路径墓碑）、`max_files_per_dir`、`max_subdirs_per_dir`、`max_depth` 与目录级 `overrides`。
+- `docs`：可选的仓内路径防漂移检查（`paths`、`exclude`、`roots`、`ignore_patterns`），支持 `README.md`、`REVIEW.md`、`AGENTS.md`、`docs/**/*.md` 与项目 Skill，在 `--diff` 和 `--all` 模式下均生效并跳过代码块与非根路径词元。
+- `co_change`：diff 模式跨文件协同改动契约（`id`、`when`、`exclude`、可选针对增删改行的 `when_matching` 正则、`require`、`require_all`），确保源改动或删除时同步更新派生文件、清单或迁移脚本。
+- `size`：四态增量棘轮（`exclude_tests`、`max_file_lines`、`max_func_lines`、`max_cyclomatic`、`legacy_growth_limit`、`legacy_func_growth_limit`、`exclude` 与按路径分档的 `overrides`）。
+- `languages`：Monorepo 多 `tsconfig.json` 就近自动发现（或显式 `languages.typescript.tsconfig`）、Go `go.work`/`go.mod` 与仓内受限本地 `replace` 解析、Python `source_roots` 及内置 Rust crate 解析。
+- `pattern`：内置 `presets` 与自定义 `rules`（`regex` 或 Tree-sitter `query` + `language`），`--diff` 模式下支持多行 AST 跨度与块内纯删除锚点精确命中。
+- `radar`：`window_days`、`max_commits`、`dir_depth`、`fix_streak_threshold`、`top_hotspots`、`orphan_exclude`、`top_orphans`（输出零入度 `ORPHAN`、未命中 `STALE_IGNORE` 与冗余放宽 `STALE_OVERRIDE`）。
+
+## 行内抑制（`tea-guard:ignore`）
+
+每条抑制注释都**必须**同时写明 `rule_id` 和 `--` 后的具体原因：
+
+```ts
+// tea-guard:ignore size/file-lines -- generated client file (首行代码前的顶部注释作用于文件级诊断)
+
+// tea-guard:ignore graph/layer/app-layers -- intentional adapter bridge (独立注释行作用于下一行)
+import { bridge } from "@/server/bridge";
+
+expect(() => run()).toThrow(); // tea-guard:ignore pattern/no-bare-to-throw -- 行尾注释作用于当前行
+```
+
+- 缺少 `rule_id` 或 `-- <reason>` 会触发不可抑制的 `meta/invalid-ignore` 错误。
+- 安全与完整性规则 `plugin/untrusted` 与 `meta/invalid-ignore` **永远不可抑制**。
+
+## 外部插件协议 v1
+
+外部插件通过信任校验后，直接以 `argv` 数组方式拉起（绝不经过 `sh -c`）：
+
+```yaml
+plugins:
+  - id: schema-policy
+    argv: ["pnpm", "exec", "vitest", "run", "src/db/schema.spec.ts"]
+    cwd: "."
+    protocol: exit-code # 或 "json"
+    timeout_ms: 30000   # 上限 300000
+```
+
+### 信任账本与指纹
+- 账本路径优先级：`TEA_GUARD_CONFIG_DIR/trusted.json` > `XDG_CONFIG_HOME/tea-guard/trusted.json` > `~/.config/tea-guard/trusted.json`。
+- 指纹对 `(canonical_repo_root, id, argv, canonical_cwd, protocol)` 做 SHA-256 哈希；修改 `id`、`argv`、`cwd`、`protocol` 或把配置复制到其他仓库都会立即失效。
+- `cwd` 经规范化并严格限制在 `canonical_repo_root` 内（通过 `..` 或符号链接逃逸将以退出码 `2` 终止）。
+
+### 传给插件的环境变量契约
+
+| 变量 | `--diff <rev>` 模式 | `--all` 模式 |
+|------|---------------------|--------------|
+| `TEA_GUARD_REPO_ROOT` | 仓库根目录的规范绝对路径 | 同左 |
+| `TEA_GUARD_MODE` | `diff` | `all` |
+| `TEA_GUARD_DIFF_BASE` | 解析后的 diff 基准引用（如 `HEAD`） | 空字符串（`""`） |
+| `TEA_GUARD_CHANGED_FILES_FILE` | 包含 `\n` 分隔的变更相对 POSIX 路径的临时文件（退出/超时自动删除） | 包含 `\n` 分隔的全部扫描相对 POSIX 路径的临时文件（退出/超时自动删除） |
+
+### 输出协议
+- **`exit-code`**：退出码 `0` 通过；非零输出一条 `plugin/<id>` 错误诊断并附 stderr/stdout 尾部摘要；拉起失败或超时以退出码 `2` 结束。
+- **`json`**：退出码 `0` 或 `1`，stdout 输出诊断 JSON 数组（必填 `file` 和 `message`；可选 `line`、`severity` 默认 `error`、`rule_id` 默认 `plugin/<id>`、`why`、`hint`；stdout 上限 `4 MiB`）。退出码 `>= 2`、非法 JSON、拉起失败或超时以退出码 `2` 结束。
+
+## 发版流程（维护者）
+
+1. 在 `Cargo.toml` 与 `npm/tea-guard/package.json`（含 `optionalDependencies`）中同步升级 `version`。
+2. 在 GitHub 仓库配置具有 `@futuretea` scope 发布权限的 `NPM_TOKEN` Secret。
+3. 推送匹配标签（如 `git tag vX.Y.Z && git push origin vX.Y.Z`）触发 `.github/workflows/release.yml`，自动构建 5 平台二进制、创建带 `SHA256SUMS.txt` 的 GitHub Release，并依次发布平台包与 `@futuretea/tea-guard`（公开仓库自动附加 npm `--provenance`）。
+
+## 贡献、安全与许可证
+
+- **变更记录**：见 [CHANGELOG.md](CHANGELOG.md)。
+- **参与贡献**：见 [CONTRIBUTING.md](CONTRIBUTING.md)（本地构建、测试与分层架构约定）。
+- **安全策略**：见 [SECURITY.md](SECURITY.md)（插件信任模型与漏洞反馈方式）。
+- **开源协议**：[MIT](LICENSE) © 2026 futuretea。

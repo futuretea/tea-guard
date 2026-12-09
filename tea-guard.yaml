@@ -70,6 +70,7 @@ structure:
 docs:
   paths:
     - "README.md"
+    - "README.zh-CN.md"
     - "CONTRIBUTING.md"
     - "SECURITY.md"
     - "docs/**/*.md"

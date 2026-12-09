@@ -4,6 +4,8 @@
 [![npm version](https://img.shields.io/npm/v/%40futuretea%2Ftea-guard)](https://www.npmjs.com/package/@futuretea/tea-guard)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+**English** | [简体中文](README.zh-CN.md)
+
 Cross-language, single-binary repository entropy control and architecture gate CLI written in Rust.
 
 `tea-guard` enforces deterministic architectural boundaries, directory structure hygiene, doc/skill path drift checks, diff-mode co-change sync contracts, diff-aware size ratchets, high-confidence AST/regex rules, read-only anti-bloat Git entropy radar, and an opt-in external plugin protocol across **TypeScript/JavaScript**, **Go**, **Python**, and **Rust** — with **zero target language runtime dependencies** (no `node`, `tsc`, `go`, `python`, or `cargo` required).
