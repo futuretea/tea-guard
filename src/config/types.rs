@@ -53,13 +53,23 @@ pub struct LanguagesConfig {
     #[serde(default)]
     pub python: PythonLangConfig,
     #[serde(default)]
-    pub java: JavaLangConfig,
+    pub java: SourceRootsLangConfig,
+    #[serde(default)]
+    pub kotlin: SourceRootsLangConfig,
+    #[serde(default)]
+    pub scala: SourceRootsLangConfig,
+    #[serde(default)]
+    pub swift: SwiftLangConfig,
+    #[serde(default)]
+    pub php: SourceRootsLangConfig,
+    #[serde(default)]
+    pub ruby: SourceRootsLangConfig,
     #[serde(default)]
     pub c: CLangConfig,
     #[serde(default)]
     pub cpp: CLangConfig,
     #[serde(default)]
-    pub lua: LuaLangConfig,
+    pub lua: SourceRootsLangConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,9 +95,19 @@ pub struct PythonLangConfig {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct JavaLangConfig {
+pub struct SourceRootsLangConfig {
     #[serde(default)]
     pub source_roots: Vec<String>,
+}
+
+pub type JavaLangConfig = SourceRootsLangConfig;
+pub type LuaLangConfig = SourceRootsLangConfig;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwiftLangConfig {
+    #[serde(default)]
+    pub module_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,13 +115,6 @@ pub struct JavaLangConfig {
 pub struct CLangConfig {
     #[serde(default)]
     pub include_dirs: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LuaLangConfig {
-    #[serde(default)]
-    pub source_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

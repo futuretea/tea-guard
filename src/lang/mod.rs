@@ -1,40 +1,35 @@
 pub mod c_cpp;
 pub mod csharp;
 pub mod go;
-pub mod java;
-pub mod lua;
-pub mod metrics;
+pub mod jvm;
 pub mod python;
 pub mod rust;
+pub mod scripting;
+pub mod swift;
+pub mod syntax;
 pub mod typescript;
+
+pub use jvm::java;
+pub use syntax as metrics;
+pub use syntax::{tree_sitter_language, ParsedFile};
 
 use crate::config::LanguagesConfig;
 use crate::lang::c_cpp::{CCppAdapter, CCppResolverConfig};
 use crate::lang::csharp::{CSharpAdapter, CSharpResolverConfig};
 use crate::lang::go::{GoAdapter, GoResolverConfig};
-use crate::lang::java::{JavaAdapter, JavaResolverConfig};
-use crate::lang::lua::{LuaAdapter, LuaResolverConfig};
-use crate::lang::metrics::{parse_tree, TsResolverConfig};
+use crate::lang::jvm::JvmResolverConfig;
 use crate::lang::python::{PyResolverConfig, PythonAdapter};
 use crate::lang::rust::{RustAdapter, RustResolverConfig};
+use crate::lang::scripting::lua::LuaResolverConfig;
+use crate::lang::scripting::php::PhpResolverConfig;
+use crate::lang::scripting::ruby::RubyResolverConfig;
+use crate::lang::swift::SwiftResolverConfig;
+use crate::lang::syntax::{parse_tree, TsResolverConfig};
 use crate::lang::typescript::TypeScriptAdapter;
-use crate::model::{
-    normalize_rel_path, AppError, CommentLine, FileSnapshot, FunctionMetric, ImportEdge, Language,
-    UnresolvedImport,
-};
+use crate::model::{normalize_rel_path, AppError, FileSnapshot, FunctionMetric, Language};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::path::Path;
-
-pub struct ParsedFile {
-    pub rel_path: String,
-    pub language: Language,
-    pub tree: tree_sitter::Tree,
-    pub imports: Vec<ImportEdge>,
-    pub unresolved_imports: Vec<UnresolvedImport>,
-    pub functions: Vec<FunctionMetric>,
-    pub comments: Vec<CommentLine>,
-}
 
 #[derive(Debug, Default)]
 pub struct ResolverContext {
@@ -43,7 +38,10 @@ pub struct ResolverContext {
     pub(crate) go: GoResolverConfig,
     pub(crate) py: PyResolverConfig,
     pub(crate) rust: RustResolverConfig,
-    pub(crate) java: JavaResolverConfig,
+    pub(crate) jvm: JvmResolverConfig,
+    pub(crate) swift: SwiftResolverConfig,
+    pub(crate) php: PhpResolverConfig,
+    pub(crate) ruby: RubyResolverConfig,
     pub(crate) csharp: CSharpResolverConfig,
     pub(crate) c_cpp: CCppResolverConfig,
     pub(crate) lua: LuaResolverConfig,
@@ -63,7 +61,10 @@ impl ResolverContext {
         let go = GoResolverConfig::load(repo_root, &cfg.go)?;
         let py = PyResolverConfig::load(&cfg.python);
         let rust = RustResolverConfig::build(&scanned_files);
-        let java = JavaResolverConfig::build(files, &cfg.java);
+        let jvm = JvmResolverConfig::build(files, &cfg.java, &cfg.kotlin, &cfg.scala);
+        let swift = SwiftResolverConfig::build(&scanned_files, &cfg.swift);
+        let php = PhpResolverConfig::load(repo_root, files, &cfg.php)?;
+        let ruby = RubyResolverConfig::load(&cfg.ruby);
         let csharp = CSharpResolverConfig::build(files);
         let c_cpp = CCppResolverConfig::build(&scanned_files, &cfg.c, &cfg.cpp);
         let lua = LuaResolverConfig::load(&cfg.lua);
@@ -73,7 +74,10 @@ impl ResolverContext {
             go,
             py,
             rust,
-            java,
+            jvm,
+            swift,
+            php,
+            ruby,
             csharp,
             c_cpp,
             lua,
@@ -91,37 +95,34 @@ pub trait LanguageAdapter: Send + Sync {
     ) -> ParsedFile;
 }
 
-pub fn tree_sitter_language(lang: Language) -> tree_sitter::Language {
-    match lang {
-        Language::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        Language::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
-        Language::JavaScript | Language::Jsx => tree_sitter_javascript::LANGUAGE.into(),
-        Language::Go => tree_sitter_go::LANGUAGE.into(),
-        Language::Python => tree_sitter_python::LANGUAGE.into(),
-        Language::Rust => tree_sitter_rust::LANGUAGE.into(),
-        Language::Java => tree_sitter_java::LANGUAGE.into(),
-        Language::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
-        Language::C => tree_sitter_c::LANGUAGE.into(),
-        Language::Cpp => tree_sitter_cpp::LANGUAGE.into(),
-        Language::Lua => tree_sitter_lua::LANGUAGE.into(),
-    }
-}
+type ParseFn = fn(&FileSnapshot, Language, &ResolverContext) -> ParsedFile;
+
+const PARSE_TABLE: &[(Language, ParseFn)] = &[
+    (Language::TypeScript, |f, l, c| TypeScriptAdapter.parse_file(f, l, c)),
+    (Language::Tsx, |f, l, c| TypeScriptAdapter.parse_file(f, l, c)),
+    (Language::JavaScript, |f, l, c| TypeScriptAdapter.parse_file(f, l, c)),
+    (Language::Jsx, |f, l, c| TypeScriptAdapter.parse_file(f, l, c)),
+    (Language::Go, |f, l, c| GoAdapter.parse_file(f, l, c)),
+    (Language::Python, |f, l, c| PythonAdapter.parse_file(f, l, c)),
+    (Language::Rust, |f, l, c| RustAdapter.parse_file(f, l, c)),
+    (Language::Java, |f, l, c| jvm::java::parse_file(f, l, &c.jvm, &c.scanned_files)),
+    (Language::Kotlin, |f, l, c| jvm::kotlin::parse_file(f, l, &c.jvm, &c.scanned_files)),
+    (Language::Scala, |f, l, c| jvm::scala::parse_file(f, l, &c.jvm, &c.scanned_files)),
+    (Language::Swift, |f, l, c| swift::parse_file(f, l, &c.swift)),
+    (Language::Php, |f, l, c| scripting::php::parse_file(f, l, &c.php, &c.scanned_files)),
+    (Language::Ruby, |f, l, c| scripting::ruby::parse_file(f, l, &c.ruby, &c.scanned_files)),
+    (Language::CSharp, |f, l, c| CSharpAdapter.parse_file(f, l, c)),
+    (Language::C, |f, l, c| CCppAdapter.parse_file(f, l, c)),
+    (Language::Cpp, |f, l, c| CCppAdapter.parse_file(f, l, c)),
+    (Language::Lua, |f, l, c| scripting::lua::parse_file(f, l, &c.lua, &c.scanned_files)),
+];
 
 pub fn parse_file(file: &FileSnapshot, ctx: &ResolverContext) -> Option<ParsedFile> {
     let lang = Language::from_path(&file.rel_path)?;
-    let adapter: &dyn LanguageAdapter = match lang {
-        Language::TypeScript | Language::Tsx | Language::JavaScript | Language::Jsx => {
-            &TypeScriptAdapter
-        }
-        Language::Go => &GoAdapter,
-        Language::Python => &PythonAdapter,
-        Language::Rust => &RustAdapter,
-        Language::Java => &JavaAdapter,
-        Language::CSharp => &CSharpAdapter,
-        Language::C | Language::Cpp => &CCppAdapter,
-        Language::Lua => &LuaAdapter,
-    };
-    Some(adapter.parse_file(file, lang, ctx))
+    let parser = PARSE_TABLE
+        .iter()
+        .find_map(|&(l, f)| (l == lang).then_some(f))?;
+    Some(parser(file, lang, ctx))
 }
 
 pub fn parse_all(files: &[FileSnapshot], ctx: &ResolverContext) -> Vec<ParsedFile> {
@@ -133,24 +134,39 @@ pub fn parse_all(files: &[FileSnapshot], ctx: &ResolverContext) -> Vec<ParsedFil
     parsed
 }
 
+type ExtractFn = fn(tree_sitter::Node<'_>, &str) -> Vec<FunctionMetric>;
+
+const EXTRACT_FN_TABLE: &[(Language, ExtractFn)] = &[
+    (Language::TypeScript, typescript::extract_functions),
+    (Language::Tsx, typescript::extract_functions),
+    (Language::JavaScript, typescript::extract_functions),
+    (Language::Jsx, typescript::extract_functions),
+    (Language::Go, go::extract_functions),
+    (Language::Python, python::extract_functions),
+    (Language::Rust, rust::extract_functions),
+    (Language::Java, jvm::java::extract_functions),
+    (Language::Kotlin, jvm::kotlin::extract_functions),
+    (Language::Scala, jvm::scala::extract_functions),
+    (Language::Swift, swift::extract_functions),
+    (Language::Php, scripting::php::extract_functions),
+    (Language::Ruby, scripting::ruby::extract_functions),
+    (Language::CSharp, csharp::extract_functions),
+    (Language::C, c_cpp::extract_functions),
+    (Language::Cpp, c_cpp::extract_functions),
+    (Language::Lua, scripting::lua::extract_functions),
+];
+
 pub fn extract_functions_from_str(rel_path: &str, content: &str) -> Vec<FunctionMetric> {
     let Some(lang) = Language::from_path(rel_path) else {
         return Vec::new();
     };
     let tree = parse_tree(lang, content);
     let root = tree.root_node();
-    match lang {
-        Language::TypeScript | Language::Tsx | Language::JavaScript | Language::Jsx => {
-            typescript::extract_functions(root, content)
-        }
-        Language::Go => go::extract_functions(root, content),
-        Language::Python => python::extract_functions(root, content),
-        Language::Rust => rust::extract_functions(root, content),
-        Language::Java => java::extract_functions(root, content),
-        Language::CSharp => csharp::extract_functions(root, content),
-        Language::C | Language::Cpp => c_cpp::extract_functions(root, content),
-        Language::Lua => lua::extract_functions(root, content),
-    }
+    EXTRACT_FN_TABLE
+        .iter()
+        .find_map(|&(l, f)| (l == lang).then_some(f))
+        .map(|f| f(root, content))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

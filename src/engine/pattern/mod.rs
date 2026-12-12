@@ -1,4 +1,5 @@
 mod ignore;
+mod presets;
 #[cfg(test)]
 mod tests;
 
@@ -8,9 +9,10 @@ use crate::config::{PatternConfig, PatternRule};
 use crate::lang::ParsedFile;
 use crate::model::{
     normalize_rel_path, AppError, Diagnostic, DiffBaseline, EngineKind, FileSnapshot,
-    IgnoreDirective, Language, RuleMatchCount, Severity,
+    IgnoreDirective, Language, RuleMatchCount,
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use presets::{run_presets, Presets};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
@@ -19,31 +21,6 @@ use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
 pub struct PatternOutput {
     pub diagnostics: Vec<Diagnostic>,
     pub ignores: Vec<IgnoreDirective>,
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-struct Presets {
-    bare_to_throw: bool,
-    empty_catch: bool,
-    only_tests: bool,
-}
-
-impl Presets {
-    fn from_list(list: &[String]) -> Self {
-        let mut p = Self::default();
-        for name in list {
-            match name.strip_prefix("pattern/").unwrap_or(name.as_str()) {
-                "no-bare-to-throw" => p.bare_to_throw = true,
-                "no-empty-catch" => p.empty_catch = true,
-                "no-only-tests" => p.only_tests = true,
-                _ => {}
-            }
-        }
-        p
-    }
-    fn any(self) -> bool {
-        self.bare_to_throw || self.empty_catch || self.only_tests
-    }
 }
 
 enum CompiledMatcher {
@@ -192,6 +169,11 @@ fn query_target_languages(lang: &str) -> Option<&'static [Language]> {
         ("python", &[Language::Python]),
         ("rust", &[Language::Rust]),
         ("java", &[Language::Java]),
+        ("kotlin", &[Language::Kotlin]),
+        ("scala", &[Language::Scala]),
+        ("swift", &[Language::Swift]),
+        ("php", &[Language::Php]),
+        ("ruby", &[Language::Ruby]),
         ("csharp", &[Language::CSharp]),
         ("c#", &[Language::CSharp]),
         ("c", &[Language::C]),
@@ -231,11 +213,16 @@ fn line_allowed(baseline: Option<&DiffBaseline>, rel_path: &str, line: usize) ->
     baseline.is_none_or(|b| b.is_line_changed(rel_path, line))
 }
 
-fn span_allowed(baseline: Option<&DiffBaseline>, rel_path: &str, start: usize, end: usize) -> bool {
+pub(super) fn span_allowed(
+    baseline: Option<&DiffBaseline>,
+    rel_path: &str,
+    start: usize,
+    end: usize,
+) -> bool {
     baseline.is_none_or(|b| b.overlaps_range(rel_path, start, end))
 }
 
-fn node_line_span(node: Node<'_>) -> (usize, usize) {
+pub(super) fn node_line_span(node: Node<'_>) -> (usize, usize) {
     let start = node.start_position().row + 1;
     let end = (node.end_position().row + 1).max(start);
     (start, end)
@@ -304,222 +291,4 @@ fn rule_diag(cr: &CompiledRule<'_>, rel_path: &str, line: usize) -> Diagnostic {
         d = d.with_hint(hint);
     }
     d
-}
-
-fn emit_preset_span(
-    out: &mut Vec<Diagnostic>,
-    baseline: Option<&DiffBaseline>,
-    rel_path: &str,
-    diag_line: usize,
-    span: (usize, usize),
-    spec: (&str, &str, &str),
-) {
-    let (rule, msg, hint) = spec;
-    if span_allowed(baseline, rel_path, span.0, span.1) {
-        out.push(
-            Diagnostic::new(rule, EngineKind::Pattern, Severity::Error, rel_path, diag_line, msg)
-                .with_hint(hint),
-        );
-    }
-}
-
-fn run_presets(
-    presets: Presets,
-    file: &FileSnapshot,
-    parsed: &ParsedFile,
-    baseline: Option<&DiffBaseline>,
-    out: &mut Vec<Diagnostic>,
-) {
-    let is_js = matches!(
-        parsed.language,
-        Language::TypeScript | Language::Tsx | Language::JavaScript | Language::Jsx
-    );
-    let has_catch_preset = presets.empty_catch
-        && matches!(
-            parsed.language,
-            Language::Python | Language::Java | Language::CSharp | Language::Cpp
-        );
-    if !is_js && !has_catch_preset {
-        return;
-    }
-    let mut stack = vec![parsed.tree.root_node()];
-    while let Some(node) = stack.pop() {
-        if is_js {
-            check_js_presets(presets, node, &file.content, &file.rel_path, baseline, out);
-        } else {
-            check_non_js_catch_preset(parsed.language, node, &file.content, &file.rel_path, baseline, out);
-        }
-        for i in (0..node.child_count()).rev() {
-            if let Some(child) = node.child(i) {
-                stack.push(child);
-            }
-        }
-    }
-}
-
-fn check_non_js_catch_preset(
-    lang: Language,
-    node: Node<'_>,
-    src: &str,
-    rel_path: &str,
-    baseline: Option<&DiffBaseline>,
-    out: &mut Vec<Diagnostic>,
-) {
-    let msg = match lang {
-        Language::Python if is_empty_py_except(node, src) => {
-            "Empty except block silently swallows errors"
-        }
-        Language::Java | Language::CSharp
-            if node.kind() == "catch_clause" && is_empty_brace_catch(node, "block") =>
-        {
-            "Empty catch block silently swallows errors"
-        }
-        Language::Cpp
-            if node.kind() == "catch_clause"
-                && is_empty_brace_catch(node, "compound_statement") =>
-        {
-            "Empty catch block silently swallows errors"
-        }
-        _ => return,
-    };
-    let span = node_line_span(node);
-    emit_preset_span(
-        out,
-        baseline,
-        rel_path,
-        span.0,
-        span,
-        ("pattern/no-empty-catch", msg, "Handle, rethrow, or log the caught error"),
-    );
-}
-
-fn check_js_presets(
-    presets: Presets,
-    node: Node<'_>,
-    src: &str,
-    rel_path: &str,
-    baseline: Option<&DiffBaseline>,
-    out: &mut Vec<Diagnostic>,
-) {
-    match node.kind() {
-        "call_expression" => {
-            let span = node_line_span(node);
-            if presets.bare_to_throw {
-                if let Some(line) = bare_to_throw_line(node, src) {
-                    emit_preset_span(
-                        out,
-                        baseline,
-                        rel_path,
-                        line,
-                        span,
-                        (
-                            "pattern/no-bare-to-throw",
-                            "Bare .toThrow() without expected error matcher",
-                            "Pass an error class, message string, or regex to .toThrow(...)",
-                        ),
-                    );
-                }
-            }
-            if presets.only_tests && is_only_test_call(node, src) {
-                emit_preset_span(
-                    out,
-                    baseline,
-                    rel_path,
-                    span.0,
-                    span,
-                    (
-                        "pattern/no-only-tests",
-                        "Focused test (.only) must not be committed",
-                        "Remove `.only` so the full test suite executes",
-                    ),
-                );
-            }
-        }
-        "catch_clause" if presets.empty_catch && is_empty_brace_catch(node, "statement_block") => {
-            let span = node_line_span(node);
-            emit_preset_span(
-                out,
-                baseline,
-                rel_path,
-                span.0,
-                span,
-                (
-                    "pattern/no-empty-catch",
-                    "Empty catch block silently swallows errors",
-                    "Handle, rethrow, or log the caught error",
-                ),
-            );
-        }
-        _ => {}
-    }
-}
-
-fn node_str<'a>(node: Node<'_>, src: &'a str) -> &'a str {
-    node.utf8_text(src.as_bytes()).unwrap_or("")
-}
-
-fn bare_to_throw_line(call: Node<'_>, src: &str) -> Option<usize> {
-    let func = call.child_by_field_name("function")?;
-    let prop = (func.kind() == "member_expression")
-        .then(|| func.child_by_field_name("property"))??;
-    if node_str(prop, src) != "toThrow" {
-        return None;
-    }
-    if let Some(obj) = func.child_by_field_name("object") {
-        if obj.kind() == "member_expression"
-            && obj.child_by_field_name("property").map(|p| node_str(p, src)) == Some("not")
-        {
-            return None;
-        }
-    }
-    let args = call.child_by_field_name("arguments")?;
-    let empty = (0..args.named_child_count())
-        .filter_map(|i| args.named_child(i))
-        .all(|c| c.kind() == "comment");
-    empty.then(|| prop.start_position().row + 1)
-}
-
-fn is_only_test_call(call: Node<'_>, src: &str) -> bool {
-    let Some(func) = call.child_by_field_name("function") else {
-        return false;
-    };
-    let (Some(obj), Some(prop)) = (
-        func.child_by_field_name("object"),
-        func.child_by_field_name("property"),
-    ) else {
-        return false;
-    };
-    func.kind() == "member_expression"
-        && obj.kind() == "identifier"
-        && matches!(node_str(obj, src), "describe" | "it" | "test")
-        && node_str(prop, src) == "only"
-}
-
-fn is_empty_brace_catch(catch_node: Node<'_>, body_kind: &str) -> bool {
-    let Some(body) = catch_node.child_by_field_name("body") else {
-        return false;
-    };
-    body.kind() == body_kind
-        && (0..body.named_child_count())
-            .filter_map(|i| body.named_child(i))
-            .all(|c| matches!(c.kind(), "comment" | "line_comment" | "block_comment"))
-}
-
-fn is_empty_py_except(node: Node<'_>, src: &str) -> bool {
-    if !matches!(node.kind(), "except_clause" | "except_group_clause") {
-        return false;
-    }
-    let Some(block) = (0..node.named_child_count())
-        .filter_map(|i| node.named_child(i))
-        .find(|c| c.kind() == "block")
-    else {
-        return false;
-    };
-    (0..block.named_child_count())
-        .filter_map(|i| block.named_child(i))
-        .filter(|c| c.kind() != "comment")
-        .all(|s| {
-            matches!(s.kind(), "pass_statement" | "ellipsis")
-                || (s.kind() == "expression_statement" && node_str(s, src).trim() == "...")
-        })
 }

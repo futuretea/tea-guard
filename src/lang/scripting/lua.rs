@@ -1,9 +1,8 @@
-use crate::config::LuaLangConfig;
-use crate::lang::metrics::{
+use crate::config::SourceRootsLangConfig;
+use crate::lang::syntax::{
     count_cyclomatic, extract_comments, find_child_by_kind, join_rel_path, node_text, parent_dir,
-    parse_tree,
+    parse_tree, ParsedFile,
 };
-use crate::lang::{LanguageAdapter, ParsedFile, ResolverContext};
 use crate::model::{
     normalize_rel_path, FileSnapshot, FunctionMetric, ImportEdge, ImportTarget, Language,
     UnresolvedImport,
@@ -17,7 +16,7 @@ pub(crate) struct LuaResolverConfig {
 }
 
 impl LuaResolverConfig {
-    pub fn load(cfg: &LuaLangConfig) -> Self {
+    pub fn load(cfg: &SourceRootsLangConfig) -> Self {
         let mut roots = Vec::new();
         if cfg.source_roots.is_empty() {
             roots.extend([
@@ -72,33 +71,25 @@ fn probe_lua_file(base: &str, scanned: &HashSet<String>) -> Option<String> {
         .find(|c| scanned.contains(c))
 }
 
-pub struct LuaAdapter;
-
-impl LanguageAdapter for LuaAdapter {
-    fn tree_sitter_language(&self, lang: Language) -> tree_sitter::Language {
-        crate::lang::tree_sitter_language(lang)
-    }
-
-    fn parse_file(
-        &self,
-        file: &FileSnapshot,
-        lang: Language,
-        ctx: &ResolverContext,
-    ) -> ParsedFile {
-        let tree = parse_tree(lang, &file.content);
-        let root = tree.root_node();
-        let (imports, unresolved_imports) = extract_imports(root, file, ctx);
-        let functions = extract_functions(root, &file.content);
-        let comments = extract_comments(root, &file.content);
-        ParsedFile {
-            rel_path: file.rel_path.clone(),
-            language: lang,
-            tree,
-            imports,
-            unresolved_imports,
-            functions,
-            comments,
-        }
+pub(crate) fn parse_file(
+    file: &FileSnapshot,
+    lang: Language,
+    lua: &LuaResolverConfig,
+    scanned: &HashSet<String>,
+) -> ParsedFile {
+    let tree = parse_tree(lang, &file.content);
+    let root = tree.root_node();
+    let (imports, unresolved_imports) = extract_imports(root, file, lua, scanned);
+    let functions = extract_functions(root, &file.content);
+    let comments = extract_comments(root, &file.content);
+    ParsedFile {
+        rel_path: file.rel_path.clone(),
+        language: lang,
+        tree,
+        imports,
+        unresolved_imports,
+        functions,
+        comments,
     }
 }
 
@@ -186,7 +177,8 @@ fn is_lua_branch(node: Node<'_>, src: &str) -> bool {
 fn extract_imports(
     root: Node<'_>,
     file: &FileSnapshot,
-    ctx: &ResolverContext,
+    lua: &LuaResolverConfig,
+    scanned: &HashSet<String>,
 ) -> (Vec<ImportEdge>, Vec<UnresolvedImport>) {
     let src = &file.content;
     let from = normalize_rel_path(&file.rel_path);
@@ -196,7 +188,7 @@ fn extract_imports(
 
     while let Some(node) = stack.pop() {
         if node.kind() == "function_call" {
-            handle_require_call(node, src, &from, ctx, &mut edges, &mut unresolved);
+            handle_require_call(node, src, &from, lua, scanned, &mut edges, &mut unresolved);
         }
         for idx in (0..node.child_count()).rev() {
             if let Some(child) = node.child(idx) {
@@ -207,11 +199,13 @@ fn extract_imports(
     (edges, unresolved)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_require_call(
     node: Node<'_>,
     src: &str,
     from: &str,
-    ctx: &ResolverContext,
+    lua: &LuaResolverConfig,
+    scanned: &HashSet<String>,
     edges: &mut Vec<ImportEdge>,
     unresolved: &mut Vec<UnresolvedImport>,
 ) {
@@ -253,7 +247,7 @@ fn handle_require_call(
     }
 
     let is_relative_parent = spec.starts_with("../") || spec == "..";
-    let target = match ctx.lua.probe_module(&spec, from, &ctx.scanned_files) {
+    let target = match lua.probe_module(&spec, from, scanned) {
         Some(found) if found == from => return,
         Some(found) => ImportTarget::InternalFile(found),
         None => ImportTarget::External(spec.clone()),
@@ -296,7 +290,7 @@ mod tests {
     use super::*;
     use crate::config::LanguagesConfig;
     use crate::fs::scan_repo;
-    use crate::lang::parse_all;
+    use crate::lang::{parse_all, ResolverContext};
 
     #[test]
     fn lua_resolves_pcall_require_custom_roots_and_assigned_functions() {

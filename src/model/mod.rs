@@ -1,3 +1,7 @@
+mod lang;
+
+pub use lang::{is_test_path, Language};
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -14,61 +18,6 @@ pub fn normalize_rel_path(path: &str) -> String {
         parts.push(segment);
     }
     parts.join("/")
-}
-
-const TEST_FILE_SUFFIXES: &[&str] = &[
-    "_test.go",
-    "_test.py",
-    "_test.rs",
-    "_test.c",
-    "_test.cc",
-    "_test.cpp",
-    "_test.cxx",
-    "_test.lua",
-    "_spec.lua",
-    "Test.java",
-    "Tests.java",
-    "IT.java",
-    "Test.cs",
-    "Tests.cs",
-    ".test.ts",
-    ".test.tsx",
-    ".test.js",
-    ".test.jsx",
-    ".test.mjs",
-    ".test.cjs",
-    ".spec.ts",
-    ".spec.tsx",
-    ".spec.js",
-    ".spec.jsx",
-    ".spec.mjs",
-    ".spec.cjs",
-    ".cy.ts",
-    ".cy.tsx",
-    ".cy.js",
-    ".cy.jsx",
-];
-
-pub fn is_test_path(rel_path: &str) -> bool {
-    let norm = normalize_rel_path(rel_path);
-    let fname = norm.rsplit('/').next().unwrap_or(&norm);
-    let is_prefixed_test = (fname.starts_with("test_")
-        && matches!(
-            fname.rsplit('.').next(),
-            Some("py" | "c" | "cc" | "cpp" | "cxx" | "lua")
-        ))
-        || (fname.starts_with("Test") && fname.ends_with(".java"));
-    if fname == "tests.rs"
-        || TEST_FILE_SUFFIXES.iter().any(|s| fname.ends_with(s))
-        || is_prefixed_test
-    {
-        return true;
-    }
-    norm.starts_with("src/test/")
-        || norm.contains("/src/test/")
-        || norm
-            .split('/')
-            .any(|seg| matches!(seg, "tests" | "__tests__" | "testdata"))
 }
 
 pub fn ignore_matches_diag(ig: &IgnoreDirective, diag: &Diagnostic) -> bool {
@@ -220,60 +169,6 @@ impl fmt::Display for AppError {
 }
 
 impl std::error::Error for AppError {}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Language {
-    TypeScript,
-    Tsx,
-    JavaScript,
-    Jsx,
-    Go,
-    Python,
-    Rust,
-    Java,
-    CSharp,
-    C,
-    Cpp,
-    Lua,
-}
-
-impl Language {
-    pub fn from_path(rel_path: &str) -> Option<Self> {
-        let ext = rel_path.rsplit('.').next()?.to_ascii_lowercase();
-        match ext.as_str() {
-            "ts" | "mts" | "cts" => Some(Language::TypeScript),
-            "tsx" => Some(Language::Tsx),
-            "js" | "mjs" | "cjs" => Some(Language::JavaScript),
-            "jsx" => Some(Language::Jsx),
-            "go" => Some(Language::Go),
-            "py" | "pyi" => Some(Language::Python),
-            "rs" => Some(Language::Rust),
-            "java" => Some(Language::Java),
-            "cs" => Some(Language::CSharp),
-            "c" | "h" => Some(Language::C),
-            "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp"
-            | "inl" => Some(Language::Cpp),
-            "lua" => Some(Language::Lua),
-            _ => None,
-        }
-    }
-
-    pub fn canonical_family(self) -> &'static str {
-        match self {
-            Language::TypeScript | Language::Tsx => "typescript",
-            Language::JavaScript | Language::Jsx => "javascript",
-            Language::Go => "go",
-            Language::Python => "python",
-            Language::Rust => "rust",
-            Language::Java => "java",
-            Language::CSharp => "csharp",
-            Language::C => "c",
-            Language::Cpp => "cpp",
-            Language::Lua => "lua",
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ImportTarget {

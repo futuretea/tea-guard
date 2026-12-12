@@ -411,6 +411,18 @@ fn collect_parsed_radar_data(
                 Language::Java if lang::java::has_main_method(root, src) => {
                     entrypoint_files.insert(norm);
                 }
+                Language::Kotlin if pf.functions.iter().any(|f| f.name == "main") => {
+                    entrypoint_files.insert(norm);
+                }
+                Language::Scala
+                    if pf.functions.iter().any(|f| f.name == "main")
+                        || lang::jvm::scala::extends_app(src) =>
+                {
+                    entrypoint_files.insert(norm);
+                }
+                Language::Swift if lang::swift::has_main_attribute(src) => {
+                    entrypoint_files.insert(norm);
+                }
                 Language::CSharp if lang::csharp::has_entrypoint(root, src) => {
                     entrypoint_files.insert(norm);
                 }

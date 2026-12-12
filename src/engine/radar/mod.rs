@@ -1,4 +1,5 @@
 mod primitives;
+mod stdlib;
 
 use crate::config::{GraphConfig, RadarConfig};
 use crate::model::{
@@ -126,10 +127,34 @@ const ENTRYPOINT_FILENAMES: &[(&str, &[&str])] = &[
         "java",
         &["Main.java", "App.java", "Application.java", "package-info.java", "module-info.java"],
     ),
+    ("kotlin", &["Main.kt", "App.kt", "Application.kt"]),
+    ("scala", &["Main.scala", "App.scala", "package.scala"]),
+    (
+        "swift",
+        &["main.swift", "App.swift", "AppDelegate.swift", "SceneDelegate.swift", "Package.swift"],
+    ),
+    ("php", &["index.php", "bootstrap.php", "server.php"]),
+    (
+        "ruby",
+        &["Rakefile", "Gemfile", "config.ru", "main.rb", "cli.rb", "application.rb", "routes.rb", "environment.rb"],
+    ),
     ("csharp", &["Program.cs", "Startup.cs", "GlobalUsings.cs", "AssemblyInfo.cs"]),
     ("c", &["main.c"]),
     ("cpp", &["main.cc", "main.cpp", "main.cxx"]),
     ("lua", &["init.lua", "main.lua", "conf.lua"]),
+];
+
+const ENTRYPOINT_SUFFIXES: &[(&str, &[&str])] = &[
+    ("java", &["Application.java"]),
+    ("kotlin", &["Application.kt"]),
+    ("swift", &["App.swift"]),
+    ("csharp", &[".Designer.cs", ".g.cs"]),
+];
+
+const ENTRYPOINT_TOP_DIRS: &[(&str, &[&str])] = &[
+    ("php", &["public", "routes", "config"]),
+    ("ruby", &["config", "db"]),
+    ("lua", &["plugin", "ftplugin", "ftdetect", "after", "autoload"]),
 ];
 
 fn is_lang_entrypoint(
@@ -139,19 +164,22 @@ fn is_lang_entrypoint(
     lang: &str,
     go_main_files: &BTreeSet<String>,
 ) -> bool {
-    if ENTRYPOINT_FILENAMES
+    let table_hit = ENTRYPOINT_FILENAMES
         .iter()
         .any(|&(l, names)| l == lang && names.contains(&fname))
-    {
+        || ENTRYPOINT_SUFFIXES
+            .iter()
+            .any(|&(l, sfxs)| l == lang && sfxs.iter().any(|s| fname.ends_with(s)))
+        || ENTRYPOINT_TOP_DIRS
+            .iter()
+            .any(|&(l, dirs)| l == lang && dirs.contains(&top));
+    if table_hit {
         return true;
     }
     match lang {
         "rust" => norm.starts_with("src/bin/") || norm.contains("/src/bin/"),
         "go" => top == "cmd" || norm.contains("/cmd/") || go_main_files.contains(norm),
         "typescript" | "javascript" => is_js_ts_entrypoint(norm, fname),
-        "java" => fname.ends_with("Application.java"),
-        "csharp" => fname.ends_with(".Designer.cs") || fname.ends_with(".g.cs"),
-        "lua" => ["plugin", "ftplugin", "ftdetect", "after", "autoload"].contains(&top),
         _ => false,
     }
 }
@@ -241,21 +269,13 @@ fn compute_orphans(cfg: &RadarConfig, input: &RadarInput) -> (usize, Vec<OrphanE
             let norm = normalize_rel_path(&sf.file);
             if is_builtin_entrypoint(&norm, &sf.language, &input.go_main_files, &input.entrypoint_files)
                 || user_excludes.is_match(norm.as_str())
-                || referenced_files.contains(&norm)
-            {
-                return None;
-            }
-            if matches!(sf.language.as_str(), "go" | "java" | "csharp") {
-                let pkg_dir = norm
-                    .rsplit_once('/')
-                    .map_or_else(|| ".".to_string(), |(d, _)| d.to_string());
-                if referenced_pkgs.contains(&pkg_dir) {
-                    return None;
-                }
-            }
-            if matches!(sf.language.as_str(), "c" | "cpp")
-                && c_cpp_source_stem(&norm)
-                    .is_some_and(|stem| referenced_header_stems.contains(&stem))
+                || is_referenced_source(
+                    &norm,
+                    &sf.language,
+                    &referenced_files,
+                    &referenced_pkgs,
+                    &referenced_header_stems,
+                )
             {
                 return None;
             }
@@ -271,6 +291,35 @@ fn compute_orphans(cfg: &RadarConfig, input: &RadarInput) -> (usize, Vec<OrphanE
     let total = orphans.len();
     orphans.truncate(cfg.top_orphans);
     (total, orphans)
+}
+
+fn is_referenced_source(
+    norm: &str,
+    lang: &str,
+    referenced_files: &HashSet<String>,
+    referenced_pkgs: &HashSet<String>,
+    referenced_header_stems: &HashSet<String>,
+) -> bool {
+    if referenced_files.contains(norm) {
+        return true;
+    }
+    if ["go", "java", "kotlin", "scala", "csharp", "php"].contains(&lang) {
+        let pkg_dir = norm
+            .rsplit_once('/')
+            .map_or_else(|| ".".to_string(), |(d, _)| d.to_string());
+        if referenced_pkgs.contains(&pkg_dir) {
+            return true;
+        }
+    }
+    if lang == "swift"
+        && referenced_pkgs
+            .iter()
+            .any(|pkg| norm == *pkg || norm.starts_with(&format!("{pkg}/")))
+    {
+        return true;
+    }
+    matches!(lang, "c" | "cpp")
+        && c_cpp_source_stem(norm).is_some_and(|stem| referenced_header_stems.contains(&stem))
 }
 
 fn c_cpp_header_stem(norm: &str) -> Option<String> {

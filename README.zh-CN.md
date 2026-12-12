@@ -8,7 +8,7 @@
 
 基于 Rust 编写的跨语言、单二进制仓库控熵与架构门禁 CLI。
 
-`tea-guard` 原生支持 **TypeScript/JavaScript**、**Go**、**Python**、**Rust**、**Java**、**C#**、**C/C++** 和 **Lua**，提供确定性架构依赖边界、目录结构卫生、文档/Skill 路径防漂移、diff 模式跨文件协同改动契约、增量体量与复杂度棘轮、高置信度 AST/正则规则、只读反膨胀 Git 熵雷达，以及默认拒绝的外部插件协议——且**零目标语言运行时依赖**（无需安装 `node`、`tsc`、`go`、`python`、`cargo`、`javac`、`dotnet`、`clang` 或 `lua`）。
+`tea-guard` 原生支持 **TypeScript/JavaScript**、**Go**、**Python**、**Rust**、**Java**、**Kotlin**、**Scala**、**Swift**、**PHP**、**Ruby**、**C#**、**C/C++** 和 **Lua**，提供确定性架构依赖边界、目录结构卫生、文档/Skill 路径防漂移、diff 模式跨文件协同改动契约、增量体量与复杂度棘轮、高置信度 AST/正则规则、只读反膨胀 Git 熵雷达，以及默认拒绝的外部插件协议——且**零目标语言运行时依赖**（无需安装 `node`、`tsc`、`go`、`python`、`cargo`、`javac`、`kotlinc`、`swiftc`、`php`、`ruby`、`dotnet`、`clang` 或 `lua`）。
 
 ## 为什么需要 tea-guard？
 
@@ -155,7 +155,7 @@ size:
 - `docs`：可选的仓内路径防漂移检查（`paths`、`exclude`、`roots`、`ignore_patterns`），支持 `README.md`、`REVIEW.md`、`AGENTS.md`、`docs/**/*.md` 与项目 Skill，在 `--diff` 和 `--all` 模式下均生效并跳过代码块与非根路径词元。
 - `co_change`：diff 模式跨文件协同改动契约（`id`、`when`、`exclude`、可选针对增删改行的 `when_matching` 正则、`require`、`require_all`），确保源改动或删除时同步更新派生文件、清单或迁移脚本。
 - `size`：四态增量棘轮（`exclude_tests`、`max_file_lines`、`max_func_lines`、`max_cyclomatic`、`legacy_growth_limit`、`legacy_func_growth_limit`、`exclude` 与按路径分档的 `overrides`）。
-- `languages`：Monorepo 多 `tsconfig.json` 就近自动发现（或显式 `languages.typescript.tsconfig`）、Go `go.work`/`go.mod` 与仓内受限本地 `replace` 解析、Python `source_roots`、Rust crate 解析、Java 自动推导/可配 `source_roots`、C# 命名空间与类型索引、C/C++ `#include` 解析（自动发现或显式 `languages.c.include_dirs` / `languages.cpp.include_dirs`）及 Lua `require` 解析（`languages.lua.source_roots`）。
+- `languages`：Monorepo 多 `tsconfig.json` 就近自动发现（或显式 `languages.typescript.tsconfig`）、Go `go.work`/`go.mod` 与仓内受限本地 `replace` 解析、Python `source_roots`、Rust crate 解析、共享 JVM（`java`/`kotlin`/`scala`）自动推导/可配 `source_roots` 与跨语言解析、Swift SPM 模块自动发现（`languages.swift.module_roots`）、PHP `composer.json` PSR-4 与命名空间索引（`languages.php.source_roots`）、Ruby `require`/`require_relative`（`languages.ruby.source_roots`）、C# 命名空间与类型索引、C/C++ `#include` 解析（`languages.c.include_dirs` / `languages.cpp.include_dirs`）及 Lua `require` 解析（`languages.lua.source_roots`）。
 - `pattern`：内置 `presets` 与自定义 `rules`（`regex` 或 Tree-sitter `query` + `language`），`--diff` 模式下支持多行 AST 跨度与块内纯删除锚点精确命中。
 - `radar`：`window_days`、`max_commits`、`dir_depth`、`fix_streak_threshold`、`top_hotspots`、`orphan_exclude`、`top_orphans`、`cross_domain_fix_threshold`、`top_cross_domain_fixes`、`bypass_min_wrapper_callers`、`bypass_ignore`、`top_bypasses`（输出零入度 `ORPHAN`、未命中 `STALE_IGNORE`、冗余放宽 `STALE_OVERRIDE`、跨兄弟域共现修复 `CROSS_DOMAIN_FIX` 与外部依赖原语旁路 `BYPASS`）。
 

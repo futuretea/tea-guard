@@ -1,3 +1,4 @@
+use super::stdlib::is_ignored_external;
 use crate::config::{ForbidImportRule, GraphConfig, IsolateRule, LayerStack, RadarConfig};
 use crate::model::{
     is_test_path, normalize_rel_path, CommitEntry, CrossDomainFixEntry, ImportEdge, ImportTarget,
@@ -5,96 +6,6 @@ use crate::model::{
 };
 use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet};
-
-// Exact or `/`-prefixed submodule ignores (JS/TS and Go ubiquitous runtime/stdlib).
-const BUILTIN_BYPASS_IGNORE_SLASH: &[&str] = &[
-    // JS/TS core runtime
-    "node:path",
-    "node:url",
-    "node:util",
-    "react",
-    "react-dom",
-    "react/jsx-runtime",
-    // Go ubiquitous stdlib
-    "bytes",
-    "context",
-    "errors",
-    "fmt",
-    "io",
-    "maps",
-    "math",
-    "path",
-    "path/filepath",
-    "regexp",
-    "slices",
-    "sort",
-    "strconv",
-    "strings",
-    "sync",
-    "sync/atomic",
-    "testing",
-    "time",
-    // C/C++ ubiquitous standard headers
-    "stdio.h",
-    "stdlib.h",
-    "stdint.h",
-    "string.h",
-    "stdbool.h",
-    "stddef.h",
-    "math.h",
-    "errno.h",
-    "assert.h",
-    "vector",
-    "string",
-    "memory",
-    "iostream",
-    "algorithm",
-    "map",
-    "unordered_map",
-    "set",
-    "unordered_set",
-    "optional",
-    "utility",
-    "functional",
-    "cstdint",
-    "cstdio",
-    "cstdlib",
-    "cstring",
-];
-
-// Exact or `.`-prefixed submodule ignores (Python/Java/C# ubiquitous stdlib).
-const BUILTIN_BYPASS_IGNORE_DOT: &[&str] = &[
-    "abc",
-    "collections",
-    "dataclasses",
-    "datetime",
-    "enum",
-    "functools",
-    "itertools",
-    "json",
-    "logging",
-    "os",
-    "pathlib",
-    "re",
-    "sys",
-    "typing",
-    "uuid",
-    "java.lang",
-    "java.util",
-    "java.io",
-    "java.nio",
-    "java.time",
-    "System",
-];
-
-// Exact or `::`-prefixed submodule ignores (Rust ubiquitous crates/stdlib).
-const BUILTIN_BYPASS_IGNORE_COLON: &[&str] = &[
-    "alloc",
-    "core",
-    "serde",
-    "serde_json",
-    "std",
-];
 
 fn compile_glob(pat: &str) -> Option<GlobMatcher> {
     GlobBuilder::new(pat)
@@ -216,19 +127,6 @@ fn collect_rule_cross_domain_fixes(
             });
         }
     }
-}
-
-fn matches_builtin_prefix(list: &[&str], spec: &str, sep: &str) -> bool {
-    list.iter().any(|base| {
-        *base == spec || spec.strip_prefix(base).is_some_and(|rest| rest.starts_with(sep))
-    })
-}
-
-fn is_ignored_external(spec: &str, extra_ignore: &GlobSet) -> bool {
-    extra_ignore.is_match(spec)
-        || matches_builtin_prefix(BUILTIN_BYPASS_IGNORE_SLASH, spec, "/")
-        || matches_builtin_prefix(BUILTIN_BYPASS_IGNORE_DOT, spec, ".")
-        || matches_builtin_prefix(BUILTIN_BYPASS_IGNORE_COLON, spec, "::")
 }
 
 fn assign_stack_layers(stack: &LayerStack, files: &[String]) -> BTreeMap<String, usize> {
