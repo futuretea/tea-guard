@@ -27,7 +27,7 @@ Instead of stuffing every lesson into always-on prompts, separate constraints by
 `tea-guard` handles the cross-language **repository-level entropy layer** that typically ends up scattered across brittle shell scripts or hundreds of lines of custom ESLint rules:
 
 - **Incremental ratchets (`--diff HEAD`)**: Enforce strict limits on new code and cap growth on legacy files, so existing repositories can adopt gates on day one without a rewrite.
-- **Declarative architecture boundaries**: Layer stacks, sibling domain isolation, file/directory cycle detection, and transitive forbidden imports in one YAML file across TS/JS, Go, Python, and Rust.
+- **Declarative architecture boundaries**: Layer stacks, sibling domain isolation, file/directory cycle detection, and transitive forbidden imports in one YAML file across TS/JS, Go, Python, Rust, Java, Kotlin, Scala, Swift, PHP, Ruby, C#, C/C++, and Lua.
 - **Docs & co-change sync**: Catch broken repository paths in docs and remind contributors when source changes require updating derived manifests, schemas, or migrations.
 - **Read-only anti-bloat radar (`report`)**: Surface high-churn hotspots, directory `fix`-streaks, orphan modules, zombie rules, unused `tea-guard:ignore` directives, and redundant relaxing overrides so the gate configuration itself stays lean.
 

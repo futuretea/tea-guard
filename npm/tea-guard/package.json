@@ -2,7 +2,7 @@
   "name": "@futuretea/tea-guard",
   "version": "0.5.0",
   "description": "Cross-language repository entropy control and architecture gate CLI",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/futuretea/tea-guard.git"

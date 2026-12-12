@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/futuretea/tea-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/futuretea/tea-guard/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/%40futuretea%2Ftea-guard)](https://www.npmjs.com/package/@futuretea/tea-guard)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -217,4 +217,4 @@ plugins:
 - **Changelog**: See [CHANGELOG.md](CHANGELOG.md).
 - **Contributing**: See [CONTRIBUTING.md](CONTRIBUTING.md) for local build, test, and architecture guidelines.
 - **Security**: See [SECURITY.md](SECURITY.md) for the plugin trust model and vulnerability reporting.
-- **License**: [MIT](LICENSE) © 2026 futuretea.
+- **License**: [Apache-2.0](LICENSE) © 2026 futuretea.

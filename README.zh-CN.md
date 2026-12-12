@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/futuretea/tea-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/futuretea/tea-guard/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/%40futuretea%2Ftea-guard)](https://www.npmjs.com/package/@futuretea/tea-guard)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 [English](README.md) | **简体中文**
 
@@ -217,4 +217,4 @@ plugins:
 - **变更记录**：见 [CHANGELOG.md](CHANGELOG.md)。
 - **参与贡献**：见 [CONTRIBUTING.md](CONTRIBUTING.md)（本地构建、测试与分层架构约定）。
 - **安全策略**：见 [SECURITY.md](SECURITY.md)（插件信任模型与漏洞反馈方式）。
-- **开源协议**：[MIT](LICENSE) © 2026 futuretea。
+- **开源协议**：[Apache-2.0](LICENSE) © 2026 futuretea。
