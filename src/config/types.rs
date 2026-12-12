@@ -52,6 +52,14 @@ pub struct LanguagesConfig {
     pub go: GoLangConfig,
     #[serde(default)]
     pub python: PythonLangConfig,
+    #[serde(default)]
+    pub java: JavaLangConfig,
+    #[serde(default)]
+    pub c: CLangConfig,
+    #[serde(default)]
+    pub cpp: CLangConfig,
+    #[serde(default)]
+    pub lua: LuaLangConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +79,27 @@ pub struct GoLangConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PythonLangConfig {
+    #[serde(default)]
+    pub source_roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JavaLangConfig {
+    #[serde(default)]
+    pub source_roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CLangConfig {
+    #[serde(default)]
+    pub include_dirs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LuaLangConfig {
     #[serde(default)]
     pub source_roots: Vec<String>,
 }

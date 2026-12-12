@@ -182,26 +182,39 @@ fn compile_rule(rule: &PatternRule) -> Result<CompiledRule<'_>, AppError> {
     })
 }
 
+fn query_target_languages(lang: &str) -> Option<&'static [Language]> {
+    const TABLE: &[(&str, &[Language])] = &[
+        ("typescript", &[Language::TypeScript, Language::Tsx]),
+        ("tsx", &[Language::Tsx]),
+        ("javascript", &[Language::JavaScript, Language::Jsx]),
+        ("jsx", &[Language::Jsx]),
+        ("go", &[Language::Go]),
+        ("python", &[Language::Python]),
+        ("rust", &[Language::Rust]),
+        ("java", &[Language::Java]),
+        ("csharp", &[Language::CSharp]),
+        ("c#", &[Language::CSharp]),
+        ("c", &[Language::C]),
+        ("cpp", &[Language::Cpp]),
+        ("c++", &[Language::Cpp]),
+        ("lua", &[Language::Lua]),
+    ];
+    let key = lang.trim().to_ascii_lowercase();
+    TABLE.iter().find_map(|&(k, langs)| (k == key).then_some(langs))
+}
+
 fn compile_query_matcher(rule: &PatternRule, query_str: &str) -> Result<CompiledMatcher, AppError> {
     let lang = rule
         .language
         .as_deref()
         .ok_or_else(|| AppError::Config(format!("query rule '{}' requires `language`", rule.id)))?;
-    let targets: &[Language] = match lang.trim().to_ascii_lowercase().as_str() {
-        "typescript" => &[Language::TypeScript, Language::Tsx],
-        "tsx" => &[Language::Tsx],
-        "javascript" => &[Language::JavaScript, Language::Jsx],
-        "jsx" => &[Language::Jsx],
-        "go" => &[Language::Go],
-        "python" => &[Language::Python],
-        "rust" => &[Language::Rust],
-        other => {
-            return Err(AppError::Config(format!(
-                "unsupported language '{other}' in rule '{}'",
-                rule.id
-            )))
-        }
-    };
+    let targets = query_target_languages(lang).ok_or_else(|| {
+        AppError::Config(format!(
+            "unsupported language '{}' in rule '{}'",
+            lang.trim().to_ascii_lowercase(),
+            rule.id
+        ))
+    })?;
     let primary_q = Query::new(&crate::lang::tree_sitter_language(targets[0]), query_str).map_err(
         |e| AppError::Config(format!("invalid tree-sitter query in rule '{}': {e}", rule.id)),
     )?;
@@ -321,28 +334,20 @@ fn run_presets(
         parsed.language,
         Language::TypeScript | Language::Tsx | Language::JavaScript | Language::Jsx
     );
-    let is_py = parsed.language == Language::Python;
-    if !(is_js || is_py && presets.empty_catch) {
+    let has_catch_preset = presets.empty_catch
+        && matches!(
+            parsed.language,
+            Language::Python | Language::Java | Language::CSharp | Language::Cpp
+        );
+    if !is_js && !has_catch_preset {
         return;
     }
     let mut stack = vec![parsed.tree.root_node()];
     while let Some(node) = stack.pop() {
         if is_js {
             check_js_presets(presets, node, &file.content, &file.rel_path, baseline, out);
-        } else if is_py && presets.empty_catch && is_empty_py_except(node, &file.content) {
-            let span = node_line_span(node);
-            emit_preset_span(
-                out,
-                baseline,
-                &file.rel_path,
-                span.0,
-                span,
-                (
-                    "pattern/no-empty-catch",
-                    "Empty except block silently swallows errors",
-                    "Handle, rethrow, or log the caught error",
-                ),
-            );
+        } else {
+            check_non_js_catch_preset(parsed.language, node, &file.content, &file.rel_path, baseline, out);
         }
         for i in (0..node.child_count()).rev() {
             if let Some(child) = node.child(i) {
@@ -350,6 +355,42 @@ fn run_presets(
             }
         }
     }
+}
+
+fn check_non_js_catch_preset(
+    lang: Language,
+    node: Node<'_>,
+    src: &str,
+    rel_path: &str,
+    baseline: Option<&DiffBaseline>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let msg = match lang {
+        Language::Python if is_empty_py_except(node, src) => {
+            "Empty except block silently swallows errors"
+        }
+        Language::Java | Language::CSharp
+            if node.kind() == "catch_clause" && is_empty_brace_catch(node, "block") =>
+        {
+            "Empty catch block silently swallows errors"
+        }
+        Language::Cpp
+            if node.kind() == "catch_clause"
+                && is_empty_brace_catch(node, "compound_statement") =>
+        {
+            "Empty catch block silently swallows errors"
+        }
+        _ => return,
+    };
+    let span = node_line_span(node);
+    emit_preset_span(
+        out,
+        baseline,
+        rel_path,
+        span.0,
+        span,
+        ("pattern/no-empty-catch", msg, "Handle, rethrow, or log the caught error"),
+    );
 }
 
 fn check_js_presets(
@@ -394,7 +435,7 @@ fn check_js_presets(
                 );
             }
         }
-        "catch_clause" if presets.empty_catch && is_empty_js_catch(node) => {
+        "catch_clause" if presets.empty_catch && is_empty_brace_catch(node, "statement_block") => {
             let span = node_line_span(node);
             emit_preset_span(
                 out,
@@ -454,14 +495,14 @@ fn is_only_test_call(call: Node<'_>, src: &str) -> bool {
         && node_str(prop, src) == "only"
 }
 
-fn is_empty_js_catch(catch_node: Node<'_>) -> bool {
+fn is_empty_brace_catch(catch_node: Node<'_>, body_kind: &str) -> bool {
     let Some(body) = catch_node.child_by_field_name("body") else {
         return false;
     };
-    body.kind() == "statement_block"
+    body.kind() == body_kind
         && (0..body.named_child_count())
             .filter_map(|i| body.named_child(i))
-            .all(|c| c.kind() == "comment")
+            .all(|c| matches!(c.kind(), "comment" | "line_comment" | "block_comment"))
 }
 
 fn is_empty_py_except(node: Node<'_>, src: &str) -> bool {

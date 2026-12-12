@@ -34,9 +34,35 @@ const BUILTIN_BYPASS_IGNORE_SLASH: &[&str] = &[
     "sync/atomic",
     "testing",
     "time",
+    // C/C++ ubiquitous standard headers
+    "stdio.h",
+    "stdlib.h",
+    "stdint.h",
+    "string.h",
+    "stdbool.h",
+    "stddef.h",
+    "math.h",
+    "errno.h",
+    "assert.h",
+    "vector",
+    "string",
+    "memory",
+    "iostream",
+    "algorithm",
+    "map",
+    "unordered_map",
+    "set",
+    "unordered_set",
+    "optional",
+    "utility",
+    "functional",
+    "cstdint",
+    "cstdio",
+    "cstdlib",
+    "cstring",
 ];
 
-// Exact or `.`-prefixed submodule ignores (Python ubiquitous stdlib; avoids swallowing Go `os/exec`).
+// Exact or `.`-prefixed submodule ignores (Python/Java/C# ubiquitous stdlib).
 const BUILTIN_BYPASS_IGNORE_DOT: &[&str] = &[
     "abc",
     "collections",
@@ -53,6 +79,12 @@ const BUILTIN_BYPASS_IGNORE_DOT: &[&str] = &[
     "sys",
     "typing",
     "uuid",
+    "java.lang",
+    "java.util",
+    "java.io",
+    "java.nio",
+    "java.time",
+    "System",
 ];
 
 // Exact or `::`-prefixed submodule ignores (Rust ubiquitous crates/stdlib).
@@ -291,7 +323,10 @@ fn layer_can_import_file(
     let to_layer_name = stack.layers[to_idx].name.as_str();
     match &compiled_can_imports[from_idx] {
         Some(list) => {
-            let pkg_dir = to_file.ends_with(".go").then(|| pkg_dir_of(to_file));
+            let pkg_dir = (to_file.ends_with(".go")
+                || to_file.ends_with(".java")
+                || to_file.ends_with(".cs"))
+            .then(|| pkg_dir_of(to_file));
             list.iter().any(|entry| {
                 entry.raw == to_layer_name
                     || entry.glob.as_ref().is_some_and(|m| {

@@ -94,9 +94,14 @@ fn compile_orphan_excludes(patterns: &[String]) -> GlobSet {
     b.build().unwrap_or_else(|_| GlobSet::empty())
 }
 
-fn is_builtin_entrypoint(rel: &str, lang: &str, go_main_files: &BTreeSet<String>) -> bool {
+fn is_builtin_entrypoint(
+    rel: &str,
+    lang: &str,
+    go_main_files: &BTreeSet<String>,
+    entrypoint_files: &BTreeSet<String>,
+) -> bool {
     let norm = normalize_rel_path(rel);
-    if is_test_path(&norm) {
+    if is_test_path(&norm) || entrypoint_files.contains(&norm) {
         return true;
     }
     let fname = norm.rsplit('/').next().unwrap_or(&norm);
@@ -107,23 +112,46 @@ fn is_builtin_entrypoint(rel: &str, lang: &str, go_main_files: &BTreeSet<String>
     {
         return true;
     }
+    is_lang_entrypoint(&norm, fname, top, lang, go_main_files)
+}
+
+const ENTRYPOINT_FILENAMES: &[(&str, &[&str])] = &[
+    ("rust", &["main.rs", "lib.rs", "mod.rs", "build.rs"]),
+    ("go", &["main.go", "doc.go"]),
+    (
+        "python",
+        &["__init__.py", "__main__.py", "main.py", "cli.py", "conftest.py", "setup.py", "manage.py"],
+    ),
+    (
+        "java",
+        &["Main.java", "App.java", "Application.java", "package-info.java", "module-info.java"],
+    ),
+    ("csharp", &["Program.cs", "Startup.cs", "GlobalUsings.cs", "AssemblyInfo.cs"]),
+    ("c", &["main.c"]),
+    ("cpp", &["main.cc", "main.cpp", "main.cxx"]),
+    ("lua", &["init.lua", "main.lua", "conf.lua"]),
+];
+
+fn is_lang_entrypoint(
+    norm: &str,
+    fname: &str,
+    top: &str,
+    lang: &str,
+    go_main_files: &BTreeSet<String>,
+) -> bool {
+    if ENTRYPOINT_FILENAMES
+        .iter()
+        .any(|&(l, names)| l == lang && names.contains(&fname))
+    {
+        return true;
+    }
     match lang {
-        "rust" => {
-            matches!(fname, "main.rs" | "lib.rs" | "mod.rs" | "build.rs")
-                || norm.starts_with("src/bin/")
-                || norm.contains("/src/bin/")
-        }
-        "go" => {
-            top == "cmd"
-                || norm.contains("/cmd/")
-                || matches!(fname, "main.go" | "doc.go")
-                || go_main_files.contains(&norm)
-        }
-        "python" => matches!(
-            fname,
-            "__init__.py" | "__main__.py" | "main.py" | "cli.py" | "conftest.py" | "setup.py" | "manage.py"
-        ),
-        "typescript" | "javascript" => is_js_ts_entrypoint(&norm, fname),
+        "rust" => norm.starts_with("src/bin/") || norm.contains("/src/bin/"),
+        "go" => top == "cmd" || norm.contains("/cmd/") || go_main_files.contains(norm),
+        "typescript" | "javascript" => is_js_ts_entrypoint(norm, fname),
+        "java" => fname.ends_with("Application.java"),
+        "csharp" => fname.ends_with(".Designer.cs") || fname.ends_with(".g.cs"),
+        "lua" => ["plugin", "ftplugin", "ftdetect", "after", "autoload"].contains(&top),
         _ => false,
     }
 }
@@ -201,25 +229,35 @@ fn compute_orphans(cfg: &RadarConfig, input: &RadarInput) -> (usize, Vec<OrphanE
         }
     }
 
+    let referenced_header_stems: HashSet<String> = referenced_files
+        .iter()
+        .filter_map(|p| c_cpp_header_stem(p))
+        .collect();
     let user_excludes = compile_orphan_excludes(&cfg.orphan_exclude);
     let mut orphans: Vec<OrphanEntry> = input
         .source_files
         .iter()
         .filter_map(|sf| {
             let norm = normalize_rel_path(&sf.file);
-            if is_builtin_entrypoint(&norm, &sf.language, &input.go_main_files)
+            if is_builtin_entrypoint(&norm, &sf.language, &input.go_main_files, &input.entrypoint_files)
                 || user_excludes.is_match(norm.as_str())
                 || referenced_files.contains(&norm)
             {
                 return None;
             }
-            if sf.language == "go" {
+            if matches!(sf.language.as_str(), "go" | "java" | "csharp") {
                 let pkg_dir = norm
                     .rsplit_once('/')
                     .map_or_else(|| ".".to_string(), |(d, _)| d.to_string());
                 if referenced_pkgs.contains(&pkg_dir) {
                     return None;
                 }
+            }
+            if matches!(sf.language.as_str(), "c" | "cpp")
+                && c_cpp_source_stem(&norm)
+                    .is_some_and(|stem| referenced_header_stems.contains(&stem))
+            {
+                return None;
             }
             Some(OrphanEntry {
                 file: norm,
@@ -233,6 +271,20 @@ fn compute_orphans(cfg: &RadarConfig, input: &RadarInput) -> (usize, Vec<OrphanE
     let total = orphans.len();
     orphans.truncate(cfg.top_orphans);
     (total, orphans)
+}
+
+fn c_cpp_header_stem(norm: &str) -> Option<String> {
+    let fname = norm.rsplit('/').next().unwrap_or(norm);
+    let (stem, ext) = fname.rsplit_once('.')?;
+    matches!(ext.to_ascii_lowercase().as_str(), "h" | "hpp" | "hh" | "hxx" | "h++")
+        .then(|| stem.to_string())
+}
+
+fn c_cpp_source_stem(norm: &str) -> Option<String> {
+    let fname = norm.rsplit('/').next().unwrap_or(norm);
+    let (stem, ext) = fname.rsplit_once('.')?;
+    matches!(ext.to_ascii_lowercase().as_str(), "c" | "cc" | "cpp" | "cxx" | "c++")
+        .then(|| stem.to_string())
 }
 
 fn dir_prefix(rel_path: &str, dir_depth: usize) -> String {

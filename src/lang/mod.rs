@@ -1,11 +1,19 @@
+pub mod c_cpp;
+pub mod csharp;
 pub mod go;
+pub mod java;
+pub mod lua;
 pub mod metrics;
 pub mod python;
 pub mod rust;
 pub mod typescript;
 
 use crate::config::LanguagesConfig;
+use crate::lang::c_cpp::{CCppAdapter, CCppResolverConfig};
+use crate::lang::csharp::{CSharpAdapter, CSharpResolverConfig};
 use crate::lang::go::{GoAdapter, GoResolverConfig};
+use crate::lang::java::{JavaAdapter, JavaResolverConfig};
+use crate::lang::lua::{LuaAdapter, LuaResolverConfig};
 use crate::lang::metrics::{parse_tree, TsResolverConfig};
 use crate::lang::python::{PyResolverConfig, PythonAdapter};
 use crate::lang::rust::{RustAdapter, RustResolverConfig};
@@ -35,6 +43,10 @@ pub struct ResolverContext {
     pub(crate) go: GoResolverConfig,
     pub(crate) py: PyResolverConfig,
     pub(crate) rust: RustResolverConfig,
+    pub(crate) java: JavaResolverConfig,
+    pub(crate) csharp: CSharpResolverConfig,
+    pub(crate) c_cpp: CCppResolverConfig,
+    pub(crate) lua: LuaResolverConfig,
 }
 
 impl ResolverContext {
@@ -51,12 +63,20 @@ impl ResolverContext {
         let go = GoResolverConfig::load(repo_root, &cfg.go)?;
         let py = PyResolverConfig::load(&cfg.python);
         let rust = RustResolverConfig::build(&scanned_files);
+        let java = JavaResolverConfig::build(files, &cfg.java);
+        let csharp = CSharpResolverConfig::build(files);
+        let c_cpp = CCppResolverConfig::build(&scanned_files, &cfg.c, &cfg.cpp);
+        let lua = LuaResolverConfig::load(&cfg.lua);
         Ok(Self {
             scanned_files,
             ts,
             go,
             py,
             rust,
+            java,
+            csharp,
+            c_cpp,
+            lua,
         })
     }
 }
@@ -79,6 +99,11 @@ pub fn tree_sitter_language(lang: Language) -> tree_sitter::Language {
         Language::Go => tree_sitter_go::LANGUAGE.into(),
         Language::Python => tree_sitter_python::LANGUAGE.into(),
         Language::Rust => tree_sitter_rust::LANGUAGE.into(),
+        Language::Java => tree_sitter_java::LANGUAGE.into(),
+        Language::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+        Language::C => tree_sitter_c::LANGUAGE.into(),
+        Language::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+        Language::Lua => tree_sitter_lua::LANGUAGE.into(),
     }
 }
 
@@ -91,6 +116,10 @@ pub fn parse_file(file: &FileSnapshot, ctx: &ResolverContext) -> Option<ParsedFi
         Language::Go => &GoAdapter,
         Language::Python => &PythonAdapter,
         Language::Rust => &RustAdapter,
+        Language::Java => &JavaAdapter,
+        Language::CSharp => &CSharpAdapter,
+        Language::C | Language::Cpp => &CCppAdapter,
+        Language::Lua => &LuaAdapter,
     };
     Some(adapter.parse_file(file, lang, ctx))
 }
@@ -117,6 +146,10 @@ pub fn extract_functions_from_str(rel_path: &str, content: &str) -> Vec<Function
         Language::Go => go::extract_functions(root, content),
         Language::Python => python::extract_functions(root, content),
         Language::Rust => rust::extract_functions(root, content),
+        Language::Java => java::extract_functions(root, content),
+        Language::CSharp => csharp::extract_functions(root, content),
+        Language::C | Language::Cpp => c_cpp::extract_functions(root, content),
+        Language::Lua => lua::extract_functions(root, content),
     }
 }
 

@@ -7,8 +7,20 @@ use globset::GlobBuilder;
 use regex::Regex;
 use std::collections::HashSet;
 
-const SUPPORTED_QUERY_LANGUAGES: &[&str] =
-    &["typescript", "tsx", "javascript", "jsx", "go", "python", "rust"];
+const SUPPORTED_QUERY_LANGUAGES: &[&str] = &[
+    "typescript",
+    "tsx",
+    "javascript",
+    "jsx",
+    "go",
+    "python",
+    "rust",
+    "java",
+    "csharp",
+    "c",
+    "cpp",
+    "lua",
+];
 
 pub(super) fn validate_glob(field: &str, pattern: &str) -> Result<(), AppError> {
     GlobBuilder::new(pattern)
@@ -184,7 +196,11 @@ fn validate_query_rule(
             "`{field_prefix}` (id '{id}') with `{query_field}` requires `language`"
         ))
     })?;
-    let normalized = lang.trim().to_ascii_lowercase();
+    let normalized = match lang.trim().to_ascii_lowercase().as_str() {
+        "c#" => "csharp".to_string(),
+        "c++" => "cpp".to_string(),
+        other => other.to_string(),
+    };
     if !SUPPORTED_QUERY_LANGUAGES.contains(&normalized.as_str()) {
         return Err(AppError::Config(format!(
             "unsupported language '{lang}' in `{field_prefix}` (id '{id}'); expected one of: {}",

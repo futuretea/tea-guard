@@ -334,7 +334,7 @@ fn cmd_report(
     rule_matches.extend(collect_primitive_entry_matches(&cfg, &file_paths));
 
     let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(&files, &parsed_map);
-    let (unresolved, all_edges, source_files, go_main_files) =
+    let (unresolved, all_edges, source_files, go_main_files, entrypoint_files) =
         collect_parsed_radar_data(&files, &parsed_files);
     let rust_mod_targets = lang::rust::collect_declared_mod_files(&files, &parsed_files);
     let stale_ignores =
@@ -361,6 +361,7 @@ fn cmd_report(
         import_edges: all_edges,
         rust_mod_targets,
         go_main_files,
+        entrypoint_files,
         stale_ignores,
         stale_overrides,
     };
@@ -371,19 +372,23 @@ fn cmd_report(
     Ok((rendered, 0))
 }
 
-fn collect_parsed_radar_data(
-    files: &[crate::model::FileSnapshot],
-    parsed_files: &[ParsedFile],
-) -> (
+type ParsedRadarData = (
     Vec<UnresolvedImport>,
     Vec<ImportEdge>,
     Vec<SourceFileMeta>,
     BTreeSet<String>,
-) {
+    BTreeSet<String>,
+);
+
+fn collect_parsed_radar_data(
+    files: &[crate::model::FileSnapshot],
+    parsed_files: &[ParsedFile],
+) -> ParsedRadarData {
     let mut unresolved = Vec::new();
     let mut all_edges = Vec::new();
     let mut source_files = Vec::new();
     let mut go_main_files = BTreeSet::new();
+    let mut entrypoint_files = BTreeSet::new();
     let content_map: HashMap<&str, (&str, usize)> = files
         .iter()
         .map(|f| (f.rel_path.as_str(), (f.content.as_str(), f.line_count)))
@@ -397,12 +402,28 @@ fn collect_parsed_radar_data(
                 loc,
                 language: pf.language.canonical_family().to_string(),
             });
-            if pf.language == Language::Go && lang::go::is_package_main(pf.tree.root_node(), src) {
-                go_main_files.insert(normalize_rel_path(&pf.rel_path));
+            let norm = normalize_rel_path(&pf.rel_path);
+            let root = pf.tree.root_node();
+            match pf.language {
+                Language::Go if lang::go::is_package_main(root, src) => {
+                    go_main_files.insert(norm);
+                }
+                Language::Java if lang::java::has_main_method(root, src) => {
+                    entrypoint_files.insert(norm);
+                }
+                Language::CSharp if lang::csharp::has_entrypoint(root, src) => {
+                    entrypoint_files.insert(norm);
+                }
+                Language::C | Language::Cpp
+                    if pf.functions.iter().any(|f| f.name == "main") =>
+                {
+                    entrypoint_files.insert(norm);
+                }
+                _ => {}
             }
         }
     }
-    (unresolved, all_edges, source_files, go_main_files)
+    (unresolved, all_edges, source_files, go_main_files, entrypoint_files)
 }
 
 fn is_active_non_report_ignore(cfg: &EffectiveConfig, rule_id: &str) -> bool {

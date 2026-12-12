@@ -20,6 +20,17 @@ const TEST_FILE_SUFFIXES: &[&str] = &[
     "_test.go",
     "_test.py",
     "_test.rs",
+    "_test.c",
+    "_test.cc",
+    "_test.cpp",
+    "_test.cxx",
+    "_test.lua",
+    "_spec.lua",
+    "Test.java",
+    "Tests.java",
+    "IT.java",
+    "Test.cs",
+    "Tests.cs",
     ".test.ts",
     ".test.tsx",
     ".test.js",
@@ -41,13 +52,23 @@ const TEST_FILE_SUFFIXES: &[&str] = &[
 pub fn is_test_path(rel_path: &str) -> bool {
     let norm = normalize_rel_path(rel_path);
     let fname = norm.rsplit('/').next().unwrap_or(&norm);
+    let is_prefixed_test = (fname.starts_with("test_")
+        && matches!(
+            fname.rsplit('.').next(),
+            Some("py" | "c" | "cc" | "cpp" | "cxx" | "lua")
+        ))
+        || (fname.starts_with("Test") && fname.ends_with(".java"));
     if fname == "tests.rs"
         || TEST_FILE_SUFFIXES.iter().any(|s| fname.ends_with(s))
-        || (fname.starts_with("test_") && fname.ends_with(".py"))
+        || is_prefixed_test
     {
         return true;
     }
-    norm.split('/').any(|seg| matches!(seg, "tests" | "__tests__" | "testdata"))
+    norm.starts_with("src/test/")
+        || norm.contains("/src/test/")
+        || norm
+            .split('/')
+            .any(|seg| matches!(seg, "tests" | "__tests__" | "testdata"))
 }
 
 pub fn ignore_matches_diag(ig: &IgnoreDirective, diag: &Diagnostic) -> bool {
@@ -210,6 +231,11 @@ pub enum Language {
     Go,
     Python,
     Rust,
+    Java,
+    CSharp,
+    C,
+    Cpp,
+    Lua,
 }
 
 impl Language {
@@ -223,6 +249,12 @@ impl Language {
             "go" => Some(Language::Go),
             "py" | "pyi" => Some(Language::Python),
             "rs" => Some(Language::Rust),
+            "java" => Some(Language::Java),
+            "cs" => Some(Language::CSharp),
+            "c" | "h" => Some(Language::C),
+            "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp"
+            | "inl" => Some(Language::Cpp),
+            "lua" => Some(Language::Lua),
             _ => None,
         }
     }
@@ -234,6 +266,11 @@ impl Language {
             Language::Go => "go",
             Language::Python => "python",
             Language::Rust => "rust",
+            Language::Java => "java",
+            Language::CSharp => "csharp",
+            Language::C => "c",
+            Language::Cpp => "cpp",
+            Language::Lua => "lua",
         }
     }
 }
@@ -442,6 +479,7 @@ pub struct RadarInput {
     pub import_edges: Vec<ImportEdge>,
     pub rust_mod_targets: BTreeSet<String>,
     pub go_main_files: BTreeSet<String>,
+    pub entrypoint_files: BTreeSet<String>,
     pub stale_ignores: Vec<StaleIgnoreEntry>,
     pub stale_overrides: Vec<StaleOverrideEntry>,
 }

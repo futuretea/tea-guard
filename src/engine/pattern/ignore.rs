@@ -132,7 +132,12 @@ fn first_code_line(content: &str, comments: &[CommentLine]) -> usize {
 }
 
 fn parse_ignore_payload(raw: &str) -> Option<(String, String)> {
-    let (left, right) = raw.trim().trim_end_matches("*/").trim().split_once("--")?;
+    let (left, right) = raw
+        .trim()
+        .trim_end_matches("*/")
+        .trim_end_matches("]]")
+        .trim()
+        .split_once("--")?;
     let (rule_id, reason) = (left.trim(), right.trim());
     (!rule_id.is_empty() && !rule_id.chars().any(char::is_whitespace) && !reason.is_empty())
         .then(|| (rule_id.to_string(), reason.to_string()))
