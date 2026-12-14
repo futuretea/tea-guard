@@ -10,7 +10,7 @@ pub use loader::{
     default_config, load_config, parse_config_str, resolve_confined_file, resolve_confined_rel_path,
 };
 pub use openapi::{OpenApiConfig, OpenApiGroupConfig};
-pub use sql::{SqlConfig, SqlDialectKind, SqlMultiTenantConfig, SqlRequiredIndex};
+pub use sql::{SqlConfig, SqlDialectKind, SqlMultiTenantConfig, SqlPresetKind, SqlRequiredIndex};
 pub use types::*;
 
 #[cfg(test)]
@@ -306,5 +306,81 @@ extends_defaults: false
             parse_config_str("version: [unclosed", None),
             Err(AppError::Config(_))
         ));
+    }
+
+    #[test]
+    fn sql_presets_expand_by_dialect_and_respect_explicit_overrides() {
+        let safe = parse_config_str(
+            "version: 1\nsql:\n  dialect: postgresql\n  paths: [\"db/*.sql\"]\n  preset: safe\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(safe.sql.preset, Some(SqlPresetKind::Safe));
+        assert!(safe.sql.check_foreign_key_integrity);
+        assert!(safe.sql.check_transaction_safety);
+        assert!(safe.sql.forbid_unqualified_dml);
+        assert!(safe.sql.forbid_duplicate_migration_versions);
+        assert!(!safe.sql.require_primary_key);
+        assert!(!safe.sql.require_concurrent_index);
+
+        let pg = parse_config_str(
+            "version: 1\nsql:\n  dialect: postgresql\n  paths: [\"db/*.sql\"]\n  preset: recommended\n  forbid_float_types: false\n  forbid_fk_cycles: true\n",
+            None,
+        )
+        .unwrap();
+        assert!(pg.sql.forbid_destructive_ddl);
+        assert!(pg.sql.require_concurrent_index);
+        assert!(pg.sql.require_lock_timeout);
+        assert!(pg.sql.require_not_valid_constraints);
+        assert!(pg.sql.forbid_table_rewrite_ddl);
+        assert!(pg.sql.require_timestamptz);
+        assert!(!pg.sql.require_utf8mb4);
+        assert!(!pg.sql.require_strict_tables);
+        assert!(!pg.sql.forbid_float_types);
+        assert!(pg.sql.forbid_fk_cycles);
+
+        let mysql = parse_config_str(
+            "version: 1\nsql:\n  dialect: mysql\n  paths: [\"db/*.sql\"]\n  preset: recommended\n",
+            None,
+        )
+        .unwrap();
+        assert!(mysql.sql.require_utf8mb4);
+        assert!(!mysql.sql.require_concurrent_index);
+        assert!(!mysql.sql.require_strict_tables);
+
+        let sqlite = parse_config_str(
+            "version: 1\nsql:\n  dialect: sqlite\n  paths: [\"db/*.sql\"]\n  preset: recommended\n",
+            None,
+        )
+        .unwrap();
+        assert!(sqlite.sql.require_strict_tables);
+        assert!(!sqlite.sql.require_utf8mb4);
+
+        let generic = parse_config_str(
+            "version: 1\nsql:\n  paths: [\"db/*.sql\"]\n  preset: recommended\n",
+            None,
+        )
+        .unwrap();
+        assert!(generic.sql.forbid_destructive_ddl);
+        assert!(!generic.sql.require_concurrent_index);
+        assert!(!generic.sql.require_utf8mb4);
+        assert!(!generic.sql.require_strict_tables);
+
+        // Dialect mismatch override, unknown preset, and unknown field rejected
+        assert!(parse_config_str(
+            "version: 1\nsql:\n  dialect: sqlite\n  paths: [\"db/*.sql\"]\n  preset: recommended\n  require_lock_timeout: true\n",
+            None,
+        )
+        .is_err());
+        assert!(parse_config_str(
+            "version: 1\nsql:\n  paths: [\"db/*.sql\"]\n  preset: strict\n",
+            None,
+        )
+        .is_err());
+        assert!(parse_config_str(
+            "version: 1\nsql:\n  paths: [\"db/*.sql\"]\n  nonexistent_flag: true\n",
+            None,
+        )
+        .is_err());
     }
 }

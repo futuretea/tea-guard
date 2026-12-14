@@ -18,6 +18,13 @@ pub enum SqlDialectKind {
     Sqlite,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SqlPresetKind {
+    Safe,
+    Recommended,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SqlRequiredIndex {
@@ -41,9 +48,58 @@ pub struct SqlMultiTenantConfig {
     pub require_on_all_tables: bool,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawSqlConfig {
+    #[serde(default)]
+    pub(super) preset: Option<SqlPresetKind>,
+    #[serde(default)]
+    pub(super) dialect: SqlDialectKind,
+    #[serde(default)]
+    pub(super) paths: Vec<String>,
+    #[serde(default)]
+    pub(super) exclude: Vec<String>,
+    pub(super) forbid_destructive_ddl: Option<bool>,
+    pub(super) forbid_unqualified_dml: Option<bool>,
+    pub(super) require_if_not_exists: Option<bool>,
+    pub(super) require_primary_key: Option<bool>,
+    pub(super) require_explicit_nullability: Option<bool>,
+    pub(super) require_table_comment: Option<bool>,
+    pub(super) require_column_comment: Option<bool>,
+    #[serde(default)]
+    pub(super) required_indexes: Vec<SqlRequiredIndex>,
+    pub(super) check_foreign_key_integrity: Option<bool>,
+    pub(super) require_foreign_key_index: Option<bool>,
+    pub(super) forbid_cascade_delete: Option<bool>,
+    pub(super) forbid_redundant_indexes: Option<bool>,
+    pub(super) forbid_fk_cycles: Option<bool>,
+    pub(super) forbid_check_constraints: Option<bool>,
+    pub(super) forbid_composite_foreign_keys: Option<bool>,
+    #[serde(default)]
+    pub(super) forbid_foreign_keys_on: Vec<String>,
+    #[serde(default)]
+    pub(super) multi_tenant: Option<SqlMultiTenantConfig>,
+    pub(super) forbid_modify_existing_migrations: Option<bool>,
+    pub(super) forbid_duplicate_migration_versions: Option<bool>,
+    pub(super) check_transaction_safety: Option<bool>,
+    pub(super) require_concurrent_index: Option<bool>,
+    pub(super) require_lock_timeout: Option<bool>,
+    pub(super) require_not_valid_constraints: Option<bool>,
+    pub(super) forbid_table_rewrite_ddl: Option<bool>,
+    pub(super) require_utf8mb4: Option<bool>,
+    pub(super) require_strict_tables: Option<bool>,
+    pub(super) forbid_float_types: Option<bool>,
+    pub(super) require_timestamptz: Option<bool>,
+    #[serde(default)]
+    pub(super) schema_snapshot: Option<String>,
+    pub(super) severity: Option<Severity>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SqlConfig {
+    #[serde(default)]
+    pub preset: Option<SqlPresetKind>,
     #[serde(default)]
     pub dialect: SqlDialectKind,
     #[serde(default)]
@@ -117,6 +173,7 @@ pub struct SqlConfig {
 impl Default for SqlConfig {
     fn default() -> Self {
         Self {
+            preset: None,
             dialect: SqlDialectKind::Generic,
             paths: Vec::new(),
             exclude: Vec::new(),
@@ -158,6 +215,114 @@ impl SqlConfig {
     pub fn is_active(&self) -> bool {
         !self.paths.is_empty()
     }
+}
+
+fn preset_base_sql(dialect: SqlDialectKind, preset: Option<SqlPresetKind>) -> SqlConfig {
+    let mut base = SqlConfig {
+        preset,
+        dialect,
+        ..SqlConfig::default()
+    };
+    let Some(kind) = preset else {
+        return base;
+    };
+    // Tier 1: deterministic static bugs (both `safe` and `recommended`).
+    base.check_foreign_key_integrity = true;
+    base.check_transaction_safety = true;
+    base.forbid_unqualified_dml = true;
+    base.forbid_duplicate_migration_versions = true;
+    if kind == SqlPresetKind::Safe {
+        return base;
+    }
+    // Tier 2: high-consensus engineering guardrails (`recommended`).
+    base.forbid_destructive_ddl = true;
+    base.forbid_modify_existing_migrations = true;
+    base.require_primary_key = true;
+    base.forbid_redundant_indexes = true;
+    base.forbid_float_types = true;
+    match dialect {
+        SqlDialectKind::Postgresql => {
+            base.require_concurrent_index = true;
+            base.require_lock_timeout = true;
+            base.require_not_valid_constraints = true;
+            base.forbid_table_rewrite_ddl = true;
+            base.require_timestamptz = true;
+        }
+        SqlDialectKind::Mysql => {
+            base.require_utf8mb4 = true;
+        }
+        SqlDialectKind::Sqlite => {
+            base.require_strict_tables = true;
+        }
+        SqlDialectKind::Generic => {}
+    }
+    base
+}
+
+pub(super) fn resolve_sql(raw: RawSqlConfig) -> Result<SqlConfig, AppError> {
+    let base = preset_base_sql(raw.dialect, raw.preset);
+    let cfg = SqlConfig {
+        preset: raw.preset,
+        dialect: raw.dialect,
+        paths: raw.paths,
+        exclude: raw.exclude,
+        forbid_destructive_ddl: raw.forbid_destructive_ddl.unwrap_or(base.forbid_destructive_ddl),
+        forbid_unqualified_dml: raw.forbid_unqualified_dml.unwrap_or(base.forbid_unqualified_dml),
+        require_if_not_exists: raw.require_if_not_exists.unwrap_or(base.require_if_not_exists),
+        require_primary_key: raw.require_primary_key.unwrap_or(base.require_primary_key),
+        require_explicit_nullability: raw
+            .require_explicit_nullability
+            .unwrap_or(base.require_explicit_nullability),
+        require_table_comment: raw.require_table_comment.unwrap_or(base.require_table_comment),
+        require_column_comment: raw.require_column_comment.unwrap_or(base.require_column_comment),
+        required_indexes: raw.required_indexes,
+        check_foreign_key_integrity: raw
+            .check_foreign_key_integrity
+            .unwrap_or(base.check_foreign_key_integrity),
+        require_foreign_key_index: raw
+            .require_foreign_key_index
+            .unwrap_or(base.require_foreign_key_index),
+        forbid_cascade_delete: raw.forbid_cascade_delete.unwrap_or(base.forbid_cascade_delete),
+        forbid_redundant_indexes: raw
+            .forbid_redundant_indexes
+            .unwrap_or(base.forbid_redundant_indexes),
+        forbid_fk_cycles: raw.forbid_fk_cycles.unwrap_or(base.forbid_fk_cycles),
+        forbid_check_constraints: raw
+            .forbid_check_constraints
+            .unwrap_or(base.forbid_check_constraints),
+        forbid_composite_foreign_keys: raw
+            .forbid_composite_foreign_keys
+            .unwrap_or(base.forbid_composite_foreign_keys),
+        forbid_foreign_keys_on: raw.forbid_foreign_keys_on,
+        multi_tenant: raw.multi_tenant,
+        forbid_modify_existing_migrations: raw
+            .forbid_modify_existing_migrations
+            .unwrap_or(base.forbid_modify_existing_migrations),
+        forbid_duplicate_migration_versions: raw
+            .forbid_duplicate_migration_versions
+            .unwrap_or(base.forbid_duplicate_migration_versions),
+        check_transaction_safety: raw
+            .check_transaction_safety
+            .unwrap_or(base.check_transaction_safety),
+        require_concurrent_index: raw
+            .require_concurrent_index
+            .unwrap_or(base.require_concurrent_index),
+        require_lock_timeout: raw.require_lock_timeout.unwrap_or(base.require_lock_timeout),
+        require_not_valid_constraints: raw
+            .require_not_valid_constraints
+            .unwrap_or(base.require_not_valid_constraints),
+        forbid_table_rewrite_ddl: raw
+            .forbid_table_rewrite_ddl
+            .unwrap_or(base.forbid_table_rewrite_ddl),
+        require_utf8mb4: raw.require_utf8mb4.unwrap_or(base.require_utf8mb4),
+        require_strict_tables: raw.require_strict_tables.unwrap_or(base.require_strict_tables),
+        forbid_float_types: raw.forbid_float_types.unwrap_or(base.forbid_float_types),
+        require_timestamptz: raw.require_timestamptz.unwrap_or(base.require_timestamptz),
+        schema_snapshot: raw.schema_snapshot,
+        severity: raw.severity.unwrap_or(Severity::Error),
+    };
+    validate_sql(&cfg)?;
+    Ok(cfg)
 }
 
 pub(super) fn validate_sql(cfg: &SqlConfig) -> Result<(), AppError> {
