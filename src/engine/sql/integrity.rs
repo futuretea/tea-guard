@@ -3,14 +3,22 @@ use super::catalog::{ForeignKeyState, IndexColOrder, IndexState, SchemaCatalog, 
 use crate::config::{SqlConfig, SqlMultiTenantConfig};
 use crate::model::{Diagnostic, EngineKind};
 use sqlparser::ast::ReferentialAction;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(super) fn check_integrity_rules(
     catalog: &SchemaCatalog,
     cfg: &SqlConfig,
     diags: &mut Vec<Diagnostic>,
 ) {
-    for table in catalog.tables.values() {
+    let forbid_all_fks = cfg.forbid_foreign_keys_on.iter().any(|t| t.trim() == "*");
+    let forbidden_fk_tables: HashSet<String> = cfg
+        .forbid_foreign_keys_on
+        .iter()
+        .filter(|t| t.trim() != "*")
+        .map(|t| canonical_table_str(t))
+        .collect();
+
+    for (tkey, table) in &catalog.tables {
         if cfg.check_foreign_key_integrity {
             check_table_fk_integrity(catalog, table, cfg, diags);
         }
@@ -23,6 +31,18 @@ pub(super) fn check_integrity_rules(
         if cfg.forbid_redundant_indexes {
             check_table_redundant_indexes(table, cfg, diags);
         }
+        if cfg.forbid_check_constraints {
+            check_table_check_constraints(table, cfg, diags);
+        }
+        if cfg.forbid_composite_foreign_keys {
+            check_table_composite_fks(table, cfg, diags);
+        }
+        if forbid_all_fks || forbidden_fk_tables.contains(tkey) {
+            check_table_forbidden_fks(table, cfg, diags);
+        }
+    }
+    if cfg.forbid_fk_cycles {
+        check_fk_cycles(catalog, cfg, diags);
     }
     if let Some(mt) = &cfg.multi_tenant {
         check_multi_tenant(catalog, mt, cfg, diags);
@@ -364,5 +384,167 @@ fn check_multi_tenant(
                 );
             }
         }
+    }
+}
+
+fn check_table_check_constraints(table: &TableState, cfg: &SqlConfig, diags: &mut Vec<Diagnostic>) {
+    for chk in &table.check_constraints {
+        let label = match &chk.name {
+            Some(n) => format!("CHECK constraint '{n}' ({})", chk.expr),
+            None => format!("CHECK constraint ({})", chk.expr),
+        };
+        diags.push(
+            Diagnostic::new(
+                "sql/check-constraint",
+                EngineKind::Sql,
+                cfg.severity,
+                &chk.defined_file,
+                chk.defined_line,
+                format!("Table '{}' defines forbidden {label}", table.display_name),
+            )
+            .with_hint("Enforce domain invariants in application logic or add an explicit justified ignore."),
+        );
+    }
+}
+
+fn check_table_composite_fks(table: &TableState, cfg: &SqlConfig, diags: &mut Vec<Diagnostic>) {
+    for fk in &table.foreign_keys {
+        if fk.columns.len() > 1 {
+            diags.push(
+                Diagnostic::new(
+                    "sql/composite-foreign-key",
+                    EngineKind::Sql,
+                    cfg.severity,
+                    &fk.defined_file,
+                    fk.defined_line,
+                    format!(
+                        "Table '{}' defines forbidden composite foreign key ({}) -> '{}'",
+                        table.display_name,
+                        fk.columns.join(", "),
+                        fk.ref_table_display
+                    ),
+                )
+                .with_hint("Prefer single-column surrogate key references or application-level transactional checks."),
+            );
+        }
+    }
+}
+
+fn check_table_forbidden_fks(table: &TableState, cfg: &SqlConfig, diags: &mut Vec<Diagnostic>) {
+    for fk in &table.foreign_keys {
+        diags.push(
+            Diagnostic::new(
+                "sql/forbidden-foreign-key",
+                EngineKind::Sql,
+                cfg.severity,
+                &fk.defined_file,
+                fk.defined_line,
+                format!(
+                    "Foreign key '{}({})' -> '{}' is forbidden by `sql.forbid_foreign_keys_on`",
+                    table.display_name,
+                    fk.columns.join(", "),
+                    fk.ref_table_display
+                ),
+            )
+            .with_hint("Remove the foreign key constraint from this table or adjust `sql.forbid_foreign_keys_on`."),
+        );
+    }
+}
+
+fn canonical_cycle<'a>(slice: &[&'a str]) -> Vec<&'a str> {
+    let min_pos = slice
+        .iter()
+        .enumerate()
+        .min_by_key(|&(_, s)| *s)
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let mut rotated = Vec::with_capacity(slice.len());
+    rotated.extend_from_slice(&slice[min_pos..]);
+    rotated.extend_from_slice(&slice[..min_pos]);
+    rotated
+}
+
+fn dfs_fk_cycles<'a>(
+    node: &'a str,
+    edges: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    state: &mut HashMap<&'a str, u8>,
+    stack: &mut Vec<&'a str>,
+    cycles: &mut BTreeSet<Vec<&'a str>>,
+) {
+    state.insert(node, 1);
+    stack.push(node);
+    if let Some(nexts) = edges.get(node) {
+        for &next in nexts {
+            match state.get(next).copied().unwrap_or(0) {
+                1 => {
+                    if let Some(pos) = stack.iter().position(|&s| s == next) {
+                        cycles.insert(canonical_cycle(&stack[pos..]));
+                    }
+                }
+                0 => dfs_fk_cycles(next, edges, state, stack, cycles),
+                _ => {}
+            }
+        }
+    }
+    stack.pop();
+    state.insert(node, 2);
+}
+
+fn check_fk_cycles(catalog: &SchemaCatalog, cfg: &SqlConfig, diags: &mut Vec<Diagnostic>) {
+    let mut edges: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (tkey, table) in &catalog.tables {
+        let entry = edges.entry(tkey.as_str()).or_default();
+        for fk in &table.foreign_keys {
+            if fk.ref_table != *tkey && catalog.tables.contains_key(&fk.ref_table) {
+                entry.insert(fk.ref_table.as_str());
+            }
+        }
+    }
+    let mut state: HashMap<&str, u8> = HashMap::new();
+    let mut stack: Vec<&str> = Vec::new();
+    let mut cycles: BTreeSet<Vec<&str>> = BTreeSet::new();
+    for &node in edges.keys() {
+        if state.get(node).copied().unwrap_or(0) == 0 {
+            dfs_fk_cycles(node, &edges, &mut state, &mut stack, &mut cycles);
+        }
+    }
+    for cycle in cycles {
+        let first = cycle[0];
+        let next = cycle[1 % cycle.len()];
+        let (file, line) = catalog
+            .tables
+            .get(first)
+            .map(|t| {
+                t.foreign_keys
+                    .iter()
+                    .find(|fk| fk.ref_table == next)
+                    .map(|fk| (fk.defined_file.as_str(), fk.defined_line))
+                    .unwrap_or((t.defined_file.as_str(), t.defined_line))
+            })
+            .unwrap_or(("", 1));
+        let mut path: Vec<String> = cycle
+            .iter()
+            .map(|&k| {
+                catalog
+                    .tables
+                    .get(k)
+                    .map(|t| t.display_name.clone())
+                    .unwrap_or_else(|| k.to_string())
+            })
+            .collect();
+        if let Some(head) = path.first().cloned() {
+            path.push(head);
+        }
+        diags.push(
+            Diagnostic::new(
+                "sql/fk-cycle",
+                EngineKind::Sql,
+                cfg.severity,
+                file,
+                line,
+                format!("Cross-table foreign key cycle detected: {}", path.join(" -> ")),
+            )
+            .with_hint("Break the circular foreign key dependency (self-references are allowed)."),
+        );
     }
 }

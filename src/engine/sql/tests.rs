@@ -274,3 +274,176 @@ fn mysql_modify_and_change_column_update_nullability_comment_and_indexes() {
     let diags = run_sql(&cfg, &files, None, "tea-guard.yaml").unwrap();
     assert!(diags.is_empty(), "expected clean MySQL CHANGE COLUMN migration, got {diags:#?}");
 }
+
+const LIGHTWEIGHT_V1: &str = concat!(
+    "CREATE TABLE nodes (id BIGINT PRIMARY KEY, parent_id BIGINT NULL REFERENCES nodes(id));\n",
+    "CREATE TABLE alpha (\n",
+    "  id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL, beta_id BIGINT NULL,\n",
+    "  amount INT NOT NULL CHECK (amount >= 0),\n",
+    "  CONSTRAINT uq_alpha_t UNIQUE (tenant_id, id)\n",
+    ");\n",
+    "CREATE TABLE beta (\n",
+    "  id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL, alpha_id BIGINT NULL REFERENCES alpha(id),\n",
+    "  CONSTRAINT chk_beta_id CHECK (id > 0),\n",
+    "  CONSTRAINT fk_beta_comp FOREIGN KEY (tenant_id, alpha_id) REFERENCES alpha (tenant_id, id)\n",
+    ");\n",
+    "ALTER TABLE alpha ADD CONSTRAINT fk_alpha_beta FOREIGN KEY (beta_id) REFERENCES beta(id);\n",
+    "CREATE TABLE audit_events (id BIGINT PRIMARY KEY, alpha_id BIGINT NULL REFERENCES alpha(id));\n",
+);
+
+#[test]
+fn lightweight_db_rules_fk_cycles_checks_composite_and_forbidden_fks() {
+    let cfg = SqlConfig {
+        dialect: SqlDialectKind::Postgresql,
+        paths: vec!["m/*.sql".into()],
+        forbid_fk_cycles: true,
+        forbid_check_constraints: true,
+        forbid_composite_foreign_keys: true,
+        forbid_foreign_keys_on: vec!["audit_events".into()],
+        ..SqlConfig::default()
+    };
+    let diags = run_sql(&cfg, &[snap("m/01.sql", LIGHTWEIGHT_V1)], None, "tea-guard.yaml").unwrap();
+    let cycles: Vec<&str> = diags
+        .iter()
+        .filter(|d| d.rule_id == "sql/fk-cycle")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(cycles.len(), 1, "{cycles:?}");
+    assert!(cycles[0].contains("alpha -> beta -> alpha"), "{cycles:?}");
+    assert_eq!(diags.iter().filter(|d| d.rule_id == "sql/check-constraint").count(), 2, "{diags:#?}");
+    assert!(diags.iter().any(|d| d.rule_id == "sql/composite-foreign-key" && d.message.contains("beta")));
+    let forb: Vec<&str> = diags
+        .iter()
+        .filter(|d| d.rule_id == "sql/forbidden-foreign-key")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(forb.len(), 1, "{forb:?}");
+    assert!(forb[0].contains("audit_events"));
+
+    let v2 = concat!(
+        "ALTER TABLE alpha DROP CONSTRAINT fk_alpha_beta;\n",
+        "ALTER TABLE beta DROP CONSTRAINT chk_beta_id;\n",
+        "ALTER TABLE alpha DROP COLUMN amount;\n",
+    );
+    let after = run_sql(
+        &cfg,
+        &[snap("m/01.sql", LIGHTWEIGHT_V1), snap("m/02.sql", v2)],
+        None,
+        "tea-guard.yaml",
+    )
+    .unwrap();
+    assert!(!after.iter().any(|d| d.rule_id == "sql/fk-cycle"), "{after:#?}");
+    assert!(!after.iter().any(|d| d.rule_id == "sql/check-constraint"), "{after:#?}");
+
+    let all_cfg = SqlConfig {
+        dialect: SqlDialectKind::Postgresql,
+        paths: vec!["m/*.sql".into()],
+        forbid_foreign_keys_on: vec!["*".into()],
+        ..SqlConfig::default()
+    };
+    let all_diags = run_sql(&all_cfg, &[snap("m/01.sql", LIGHTWEIGHT_V1)], None, "tea-guard.yaml").unwrap();
+    assert!(all_diags.iter().filter(|d| d.rule_id == "sql/forbidden-foreign-key").count() >= 5);
+}
+
+#[test]
+fn include_column_rename_drop_and_pg_identity_rewrite_p2_fixes() {
+    let v1 = concat!(
+        "CREATE TABLE docs (id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, payload TEXT, extra TEXT);\n",
+        "CREATE INDEX idx_owner_inc ON docs (owner_id) INCLUDE (payload);\n",
+        "CREATE INDEX idx_owner_extra ON docs (owner_id) INCLUDE (extra);\n",
+    );
+    let v2 = concat!(
+        "SET lock_timeout = '5s';\n",
+        "ALTER TABLE docs RENAME COLUMN payload TO body;\n",
+        "ALTER TABLE docs DROP COLUMN extra;\n",
+        "ALTER TABLE docs ADD COLUMN seq BIGINT GENERATED ALWAYS AS IDENTITY;\n",
+    );
+    let snap_sql = concat!(
+        "CREATE TABLE docs (id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, body TEXT, seq BIGINT);\n",
+        "CREATE INDEX idx_owner_inc ON docs (owner_id) INCLUDE (body);\n",
+    );
+    let cfg = SqlConfig {
+        dialect: SqlDialectKind::Postgresql,
+        paths: vec!["db/*.sql".into()],
+        forbid_table_rewrite_ddl: true,
+        schema_snapshot: Some("db/schema.sql".into()),
+        ..SqlConfig::default()
+    };
+    let diags = run_sql(
+        &cfg,
+        &[snap("db/01.sql", v1), snap("db/02.sql", v2), snap("db/schema.sql", snap_sql)],
+        None,
+        "tea-guard.yaml",
+    )
+    .unwrap();
+    // Only GENERATED ALWAYS AS IDENTITY triggers table-rewrite-ddl; snapshot matches renamed INCLUDE and pruned dropped INCLUDE!
+    assert_eq!(diags.len(), 1, "{diags:#?}");
+    assert_eq!(diags[0].rule_id, "sql/table-rewrite-ddl");
+    assert!(diags[0].message.contains("seq"), "{diags:#?}");
+    assert!(crate::config::parse_config_str("version: 1\nsql:\n  paths: [\"db/*.sql\"]\n  forbid_foreign_keys_on: [\" \"]\n", None).is_err());
+}
+
+#[test]
+fn review_p1_mysql_modify_preserves_check_table_check_drop_column_and_edge_cases() {
+    // P1-1: MySQL MODIFY/CHANGE COLUMN preserves existing column CHECK constraints
+    let m1 = "CREATE TABLE orders (id BIGINT PRIMARY KEY, amount INT NOT NULL CHECK (amount >= 0));";
+    let m2 = "ALTER TABLE orders MODIFY COLUMN amount BIGINT NOT NULL;";
+    let m3 = "ALTER TABLE orders CHANGE COLUMN amount total BIGINT NOT NULL;";
+    let m_cfg = SqlConfig {
+        dialect: SqlDialectKind::Mysql,
+        paths: vec!["m/*.sql".into()],
+        forbid_check_constraints: true,
+        ..SqlConfig::default()
+    };
+    let m_diags = run_sql(
+        &m_cfg,
+        &[snap("m/01.sql", m1), snap("m/02.sql", m2), snap("m/03.sql", m3)],
+        None,
+        "tea-guard.yaml",
+    )
+    .unwrap();
+    assert_eq!(m_diags.iter().filter(|d| d.rule_id == "sql/check-constraint").count(), 1, "{m_diags:#?}");
+
+    // P1-2: Dropping a column (even after RENAME COLUMN) prunes table-level CHECK referencing it
+    let p1 = concat!(
+        "CREATE TABLE products (\n",
+        "  id BIGINT PRIMARY KEY, discount INT NOT NULL,\n",
+        "  CONSTRAINT chk_discount CHECK (discount >= 0)\n",
+        ");\n",
+    );
+    let p2 = concat!(
+        "ALTER TABLE products RENAME COLUMN discount TO rebate;\n",
+        "ALTER TABLE products DROP COLUMN rebate;\n",
+    );
+    let p_cfg = SqlConfig {
+        dialect: SqlDialectKind::Postgresql,
+        paths: vec!["p/*.sql".into()],
+        forbid_check_constraints: true,
+        ..SqlConfig::default()
+    };
+    let p_diags = run_sql(&p_cfg, &[snap("p/01.sql", p1), snap("p/02.sql", p2)], None, "tea-guard.yaml").unwrap();
+    assert!(p_diags.is_empty(), "table-level CHECK should be pruned on DROP COLUMN: {p_diags:#?}");
+
+    // P2-4: GENERATED BY DEFAULT AS IDENTITY flagged, non-volatile default allowed, public. + RENAME TABLE for forbid_foreign_keys_on
+    let g1 = concat!(
+        "CREATE TABLE base (id BIGINT PRIMARY KEY);\n",
+        "CREATE TABLE staging (id BIGINT PRIMARY KEY, base_id BIGINT REFERENCES base(id));\n",
+    );
+    let g2 = concat!(
+        "SET lock_timeout = '5s';\n",
+        "ALTER TABLE base ADD COLUMN seq BIGINT GENERATED BY DEFAULT AS IDENTITY;\n",
+        "ALTER TABLE base ADD COLUMN tag TEXT NOT NULL DEFAULT 'ok';\n",
+        "ALTER TABLE staging RENAME TO audit_events;\n",
+    );
+    let g_cfg = SqlConfig {
+        dialect: SqlDialectKind::Postgresql,
+        paths: vec!["g/*.sql".into()],
+        forbid_table_rewrite_ddl: true,
+        forbid_foreign_keys_on: vec!["public.audit_events".into()],
+        ..SqlConfig::default()
+    };
+    let g_diags = run_sql(&g_cfg, &[snap("g/01.sql", g1), snap("g/02.sql", g2)], None, "tea-guard.yaml").unwrap();
+    assert_eq!(g_diags.iter().filter(|d| d.rule_id == "sql/table-rewrite-ddl").count(), 1, "{g_diags:#?}");
+    assert!(g_diags.iter().any(|d| d.rule_id == "sql/table-rewrite-ddl" && d.message.contains("seq")));
+    assert_eq!(g_diags.iter().filter(|d| d.rule_id == "sql/forbidden-foreign-key").count(), 1, "{g_diags:#?}");
+}

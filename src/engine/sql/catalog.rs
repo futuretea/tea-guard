@@ -1,8 +1,8 @@
 use super::alter::{apply_alter_op, apply_table_constraint};
 use super::ast_util::{
-    canonical_table_name, display_object_name, index_col_name, index_col_order, non_zero_line,
-    normalize_data_type, normalize_predicate_expr, object_name_parts, qualify_index_name,
-    stmt_start_line, table_schema_prefix,
+    canonical_table_name, collect_expr_column_refs, display_object_name, index_col_name,
+    index_col_order, non_zero_line, normalize_data_type, normalize_predicate_expr,
+    object_name_parts, qualify_index_name, stmt_start_line, table_schema_prefix,
 };
 use sqlparser::ast::{
     AlterTable, AlterTableOperation, ColumnDef, ColumnOption, CommentDef, CommentObject,
@@ -57,6 +57,15 @@ pub(super) struct ForeignKeyState {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct CheckConstraintState {
+    pub(super) name: Option<String>,
+    pub(super) columns: Vec<String>,
+    pub(super) expr: String,
+    pub(super) defined_file: String,
+    pub(super) defined_line: usize,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct TableState {
     pub(super) display_name: String,
     pub(super) defined_file: String,
@@ -67,6 +76,7 @@ pub(super) struct TableState {
     pub(super) is_strict: bool,
     pub(super) indexes: Vec<IndexState>,
     pub(super) foreign_keys: Vec<ForeignKeyState>,
+    pub(super) check_constraints: Vec<CheckConstraintState>,
 }
 
 #[derive(Debug, Default)]
@@ -152,6 +162,7 @@ impl SchemaCatalog {
             is_strict,
             indexes: Vec::new(),
             foreign_keys: Vec::new(),
+            check_constraints: Vec::new(),
         };
         for col in &ct.columns {
             let col_line = non_zero_line(col.span()).unwrap_or(line);
@@ -423,6 +434,52 @@ pub(super) fn build_fk_state(
     }
 }
 
+fn collect_column_constraints(
+    table: &mut TableState,
+    col_key: &str,
+    col: &ColumnDef,
+    file: &str,
+    line: usize,
+) {
+    for opt_def in &col.options {
+        match &opt_def.option {
+            ColumnOption::ForeignKey(fk) => {
+                let fallback_name = opt_def.name.as_ref().map(|i| i.value.to_ascii_lowercase());
+                let local_cols = if fk.columns.is_empty() {
+                    vec![col_key.to_string()]
+                } else {
+                    fk.columns
+                        .iter()
+                        .map(|c| c.value.to_ascii_lowercase())
+                        .collect()
+                };
+                table
+                    .foreign_keys
+                    .push(build_fk_state(local_cols, fk, fallback_name, file, line));
+            }
+            ColumnOption::Check(chk) => {
+                let name = chk
+                    .name
+                    .as_ref()
+                    .or(opt_def.name.as_ref())
+                    .map(|i| i.value.to_ascii_lowercase());
+                let mut cols = collect_expr_column_refs(&chk.expr);
+                if !cols.iter().any(|c| c == col_key) {
+                    cols.push(col_key.to_string());
+                }
+                table.check_constraints.push(CheckConstraintState {
+                    name,
+                    columns: cols,
+                    expr: chk.expr.to_string(),
+                    defined_file: file.to_string(),
+                    defined_line: line,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn insert_column(table: &mut TableState, file: &str, line: usize, col: &ColumnDef) {
     let key = col.name.value.to_ascii_lowercase();
     let opts: Vec<ColumnOption> = col.options.iter().map(|o| o.option.clone()).collect();
@@ -469,22 +526,7 @@ pub(super) fn insert_column(table: &mut TableState, file: &str, line: usize, col
         });
     }
 
-    for opt_def in &col.options {
-        if let ColumnOption::ForeignKey(fk) = &opt_def.option {
-            let fallback_name = opt_def.name.as_ref().map(|i| i.value.to_ascii_lowercase());
-            let local_cols = if fk.columns.is_empty() {
-                vec![key.clone()]
-            } else {
-                fk.columns
-                    .iter()
-                    .map(|c| c.value.to_ascii_lowercase())
-                    .collect()
-            };
-            table
-                .foreign_keys
-                .push(build_fk_state(local_cols, fk, fallback_name, file, line));
-        }
-    }
+    collect_column_constraints(table, &key, col, file, line);
 
     table.columns.insert(
         key,

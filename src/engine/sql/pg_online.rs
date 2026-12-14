@@ -6,7 +6,7 @@ use crate::config::SqlConfig;
 use crate::model::{Diagnostic, EngineKind};
 use sqlparser::ast::{
     AlterTableOperation, ColumnDef, ColumnOption, CreateIndex, DataType, Expr, FunctionArg,
-    FunctionArgExpr, FunctionArguments, GeneratedExpressionMode, Spanned, Statement,
+    FunctionArgExpr, FunctionArguments, GeneratedAs, GeneratedExpressionMode, Spanned, Statement,
     TableConstraint,
 };
 
@@ -144,13 +144,13 @@ fn check_pg_table_rewrite(
         return;
     };
     let col = &column_def.name.value;
-    if is_pg_serial_type(&column_def.data_type) {
+    if is_pg_serial_type(&column_def.data_type) || has_identity_generation(column_def) {
         diags.push(rewrite_diag(
             cfg,
             file,
             line,
-            format!("`ALTER TABLE {table_disp} ADD COLUMN {col}` uses a `SERIAL` pseudo-type (volatile `nextval` default), forcing a full table rewrite"),
-            "Add a nullable integer column, backfill in batches, and attach a sequence/default afterwards.",
+            format!("`ALTER TABLE {table_disp} ADD COLUMN {col}` uses a sequence-backed `SERIAL`/`IDENTITY` column, forcing a full table rewrite"),
+            "Add a nullable integer column, backfill in batches, and attach a sequence/identity afterwards.",
         ));
         return;
     }
@@ -207,6 +207,19 @@ fn is_pg_serial_type(dt: &DataType) -> bool {
         }
         _ => false,
     }
+}
+
+fn has_identity_generation(col: &ColumnDef) -> bool {
+    col.options.iter().any(|o| {
+        matches!(
+            &o.option,
+            ColumnOption::Generated {
+                generated_as: GeneratedAs::Always | GeneratedAs::ByDefault,
+                generation_expr: None,
+                ..
+            }
+        )
+    })
 }
 
 fn has_stored_generated_expr(col: &ColumnDef) -> bool {

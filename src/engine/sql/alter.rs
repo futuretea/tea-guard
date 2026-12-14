@@ -1,7 +1,9 @@
-use super::ast_util::{index_col_name, index_col_order, non_zero_line, normalize_data_type};
+use super::ast_util::{
+    collect_expr_column_refs, index_col_name, index_col_order, non_zero_line, normalize_data_type,
+};
 use super::catalog::{
     build_fk_state, insert_column, parse_column_option_flags, recompute_primary_key_state,
-    IndexColOrder, IndexState, TableState,
+    CheckConstraintState, IndexColOrder, IndexState, TableState,
 };
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, ColumnOption, ConstraintUsingIndex, DataType, Ident,
@@ -85,6 +87,21 @@ fn update_mysql_column(
         col.defined_file = file.to_string();
         col.defined_line = line;
     }
+    for opt in options {
+        if let ColumnOption::Check(chk) = opt {
+            let mut cols = collect_expr_column_refs(&chk.expr);
+            if !cols.iter().any(|c| c == &key) {
+                cols.push(key.clone());
+            }
+            table.check_constraints.push(CheckConstraintState {
+                name: chk.name.as_ref().map(|i| i.value.to_ascii_lowercase()),
+                columns: cols,
+                expr: chk.expr.to_string(),
+                defined_file: file.to_string(),
+                defined_line: line,
+            });
+        }
+    }
     if flags.is_primary_key {
         table.indexes.push(IndexState {
             name: None,
@@ -151,6 +168,9 @@ fn drop_constraint(table: &mut TableState, name: &Ident) {
     table
         .foreign_keys
         .retain(|fk| fk.name.as_deref() != Some(cname.as_str()));
+    table
+        .check_constraints
+        .retain(|c| c.name.as_deref() != Some(cname.as_str()));
     recompute_primary_key_state(table);
 }
 
@@ -175,12 +195,16 @@ fn drop_columns(table: &mut TableState, names: &[Ident]) {
     for d in &dropped {
         table.columns.remove(d);
     }
-    table
-        .indexes
-        .retain(|i| !i.columns.iter().any(|c| dropped.contains(c)));
+    table.indexes.retain(|i| {
+        !i.columns.iter().any(|c| dropped.contains(c))
+            && !i.include.iter().any(|c| dropped.contains(c))
+    });
     table
         .foreign_keys
         .retain(|fk| !fk.columns.iter().any(|c| dropped.contains(c)));
+    table
+        .check_constraints
+        .retain(|c| !c.columns.iter().any(|col| dropped.contains(col)));
     recompute_primary_key_state(table);
 }
 
@@ -197,9 +221,21 @@ fn rename_column(table: &mut TableState, old: &Ident, new: &Ident) {
                 *c = new_key.clone();
             }
         }
+        for c in &mut idx.include {
+            if c == &old_key {
+                *c = new_key.clone();
+            }
+        }
     }
     for fk in &mut table.foreign_keys {
         for c in &mut fk.columns {
+            if c == &old_key {
+                *c = new_key.clone();
+            }
+        }
+    }
+    for chk in &mut table.check_constraints {
+        for c in &mut chk.columns {
             if c == &old_key {
                 *c = new_key.clone();
             }
@@ -281,6 +317,15 @@ pub(super) fn apply_table_constraint(
         }
         TableConstraint::PrimaryKeyUsingIndex(u) => promote_using_index(table, u, true),
         TableConstraint::UniqueUsingIndex(u) => promote_using_index(table, u, false),
+        TableConstraint::Check(chk) => {
+            table.check_constraints.push(CheckConstraintState {
+                name: chk.name.as_ref().map(|i| i.value.to_ascii_lowercase()),
+                columns: collect_expr_column_refs(&chk.expr),
+                expr: chk.expr.to_string(),
+                defined_file: file.to_string(),
+                defined_line: line,
+            });
+        }
         TableConstraint::ForeignKey(fk) => {
             let cols: Vec<String> = fk
                 .columns

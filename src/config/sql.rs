@@ -76,6 +76,14 @@ pub struct SqlConfig {
     #[serde(default)]
     pub forbid_redundant_indexes: bool,
     #[serde(default)]
+    pub forbid_fk_cycles: bool,
+    #[serde(default)]
+    pub forbid_check_constraints: bool,
+    #[serde(default)]
+    pub forbid_composite_foreign_keys: bool,
+    #[serde(default)]
+    pub forbid_foreign_keys_on: Vec<String>,
+    #[serde(default)]
     pub multi_tenant: Option<SqlMultiTenantConfig>,
     // Batch B: migration discipline, dialect online-DDL/type guards, snapshot drift
     #[serde(default)]
@@ -124,6 +132,10 @@ impl Default for SqlConfig {
             require_foreign_key_index: false,
             forbid_cascade_delete: false,
             forbid_redundant_indexes: false,
+            forbid_fk_cycles: false,
+            forbid_check_constraints: false,
+            forbid_composite_foreign_keys: false,
+            forbid_foreign_keys_on: Vec::new(),
             multi_tenant: None,
             forbid_modify_existing_migrations: false,
             forbid_duplicate_migration_versions: false,
@@ -152,9 +164,21 @@ pub(super) fn validate_sql(cfg: &SqlConfig) -> Result<(), AppError> {
     validate_globs("sql.paths", &cfg.paths)?;
     validate_globs("sql.exclude", &cfg.exclude)?;
     validate_required_indexes(cfg)?;
+    validate_forbid_foreign_keys_on(cfg)?;
     validate_multi_tenant(cfg)?;
     validate_schema_snapshot(cfg)?;
     validate_dialect_rules(cfg)?;
+    Ok(())
+}
+
+fn validate_forbid_foreign_keys_on(cfg: &SqlConfig) -> Result<(), AppError> {
+    for (i, tbl) in cfg.forbid_foreign_keys_on.iter().enumerate() {
+        if tbl.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`sql.forbid_foreign_keys_on[{i}]` must not be empty"
+            )));
+        }
+    }
     Ok(())
 }
 

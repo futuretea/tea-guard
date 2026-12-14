@@ -1,13 +1,14 @@
 use crate::config::SqlDialectKind;
 use sqlparser::ast::{
-    DataType, ExactNumberInfo, Expr, IndexColumn, ObjectName, OrderBySort, SetExpr, Spanned,
-    Statement, TimezoneInfo,
+    DataType, ExactNumberInfo, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, InTarget,
+    IndexColumn, ObjectName, OrderBySort, SetExpr, Spanned, Statement, TimezoneInfo,
 };
 use sqlparser::dialect::{
     Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
 };
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Span;
+use std::collections::BTreeSet;
 
 pub(super) fn parse_sql(
     dialect: SqlDialectKind,
@@ -377,6 +378,90 @@ pub(super) fn index_col_name(ic: &IndexColumn) -> String {
 pub(super) fn index_col_order(ic: &IndexColumn) -> (bool, Option<bool>) {
     let desc = matches!(ic.column.options.sort, Some(OrderBySort::Desc));
     (desc, ic.column.options.nulls_first)
+}
+
+pub(super) fn collect_expr_column_refs(expr: &Expr) -> Vec<String> {
+    let mut cols = BTreeSet::new();
+    visit_expr_idents(expr, &mut cols);
+    cols.into_iter().collect()
+}
+
+fn visit_expr_idents(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Identifier(id) => {
+            out.insert(id.value.to_ascii_lowercase());
+        }
+        Expr::CompoundIdentifier(ids) => {
+            if let Some(last) = ids.last() {
+                out.insert(last.value.to_ascii_lowercase());
+            }
+        }
+        Expr::Nested(e)
+        | Expr::UnaryOp { expr: e, .. }
+        | Expr::Cast { expr: e, .. }
+        | Expr::IsNull(e)
+        | Expr::IsNotNull(e)
+        | Expr::IsTrue(e)
+        | Expr::IsFalse(e) => visit_expr_idents(e, out),
+        Expr::BinaryOp { left, right, .. } => {
+            visit_expr_idents(left, out);
+            visit_expr_idents(right, out);
+        }
+        Expr::Between { expr, low, high, .. } => {
+            visit_expr_idents(expr, out);
+            visit_expr_idents(low, out);
+            visit_expr_idents(high, out);
+        }
+        Expr::In { expr, target, .. } => {
+            visit_expr_idents(expr, out);
+            if let InTarget::List(list) = target {
+                for item in list {
+                    visit_expr_idents(item, out);
+                }
+            }
+        }
+        Expr::Function(f) => visit_fn_arg_idents(&f.args, out),
+        Expr::Case {
+            operand,
+            conditions,
+            else_result,
+            ..
+        } => visit_case_idents(operand.as_deref(), conditions, else_result.as_deref(), out),
+        _ => {}
+    }
+}
+
+fn visit_case_idents(
+    operand: Option<&Expr>,
+    conditions: &[sqlparser::ast::CaseWhen],
+    else_result: Option<&Expr>,
+    out: &mut BTreeSet<String>,
+) {
+    if let Some(op) = operand {
+        visit_expr_idents(op, out);
+    }
+    for cw in conditions {
+        visit_expr_idents(&cw.condition, out);
+        visit_expr_idents(&cw.result, out);
+    }
+    if let Some(el) = else_result {
+        visit_expr_idents(el, out);
+    }
+}
+
+fn visit_fn_arg_idents(args: &FunctionArguments, out: &mut BTreeSet<String>) {
+    if let FunctionArguments::List(list) = args {
+        for arg in &list.args {
+            match arg {
+                FunctionArg::Unnamed(FunctionArgExpr::Expr(e))
+                | FunctionArg::Named {
+                    arg: FunctionArgExpr::Expr(e),
+                    ..
+                } => visit_expr_idents(e, out),
+                _ => {}
+            }
+        }
+    }
 }
 
 pub(super) fn unwrap_data_type(dt: &DataType) -> &DataType {
