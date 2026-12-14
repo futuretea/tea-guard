@@ -484,6 +484,7 @@ pub struct EffectiveConfig {
     pub structure: StructureConfig,
     pub docs: DocsConfig,
     pub co_change: Vec<CoChangeRule>,
+    pub openapi: super::openapi::OpenApiConfig,
     pub radar: RadarConfig,
 }
 
@@ -496,7 +497,7 @@ fn default_all_paths() -> Vec<String> {
 fn default_cycles_name() -> String {
     "no-cycles".to_string()
 }
-fn default_error_severity() -> Severity {
+pub(crate) fn default_error_severity() -> Severity {
     Severity::Error
 }
 fn default_max_file_lines() -> usize {

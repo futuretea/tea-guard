@@ -146,3 +146,130 @@ fn masked_and_multiline_pattern_rules_work_end_to_end_and_reject_invalid_query_f
     let invalid = common::run_cli(repo.path(), cfg_dir.path(), &["check"]);
     assert_eq!(invalid.status.code(), Some(2));
 }
+
+#[test]
+fn openapi_contract_engine_enforces_groups_refs_and_reports_zombie_globs() {
+    let repo = TempDir::new().unwrap();
+    let cfg_dir = TempDir::new().unwrap();
+
+    fs::create_dir_all(repo.path().join("api/public")).unwrap();
+    fs::create_dir_all(repo.path().join("api/internal")).unwrap();
+
+    fs::write(
+        repo.path().join("tea-guard.yaml"),
+        concat!(
+            "version: 1\n",
+            "extends_defaults: false\n",
+            "openapi:\n",
+            "  require_operation_id: true\n",
+            "  allowed_tags: [\"users\"]\n",
+            "  forbid_route_overlap: true\n",
+            "  require_explicit_response_fields: true\n",
+            "  require_enum_parameters: [\"sort\"]\n",
+            "  groups:\n",
+            "    - name: public\n",
+            "      paths: [\"api/public/*.yaml\"]\n",
+            "      require_response_envelope: [\"code\", \"data\"]\n",
+            "    - name: internal\n",
+            "      paths: [\"api/internal/*.yaml\"]\n",
+            "      require_security: true\n",
+            "    - name: empty-group\n",
+            "      paths: [\"api/missing/*.yaml\"]\n",
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        repo.path().join("api/public/users.yaml"),
+        concat!(
+            "openapi: \"3.0.3\"\n",
+            "info: { title: Public, version: \"1.0\" }\n",
+            "paths:\n",
+            "  /api/v1/users/{id}:\n",
+            "    get:\n",
+            "      operationId: getUser\n",
+            "      tags: [users]\n",
+            "      parameters:\n",
+            "        - name: sort\n",
+            "          in: query\n",
+            "          schema: { type: string }\n",
+            "      responses:\n",
+            "        \"200\":\n",
+            "          description: ok\n",
+            "          content:\n",
+            "            application/json:\n",
+            "              schema:\n",
+            "                type: object\n",
+            "                required: [code]\n",
+            "                properties:\n",
+            "                  code: { type: integer }\n",
+        ),
+    )
+    .unwrap();
+
+    fs::write(
+        repo.path().join("api/internal/users.yaml"),
+        concat!(
+            "openapi: \"3.0.3\"\n",
+            "info: { title: Internal, version: \"1.0\" }\n",
+            "paths:\n",
+            "  /api/v1/users/{userId}:\n",
+            "    get:\n",
+            "      operationId: getInternalUser\n",
+            "      tags: [users]\n",
+            "      responses:\n",
+            "        \"204\": { description: ok }\n",
+        ),
+    )
+    .unwrap();
+
+    let out = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--all", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["engine"].as_str() == Some("openapi")),
+        "expected JSON engine=='openapi', got {:?}",
+        json["diagnostics"]
+    );
+    let rules: Vec<&str> = json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["rule_id"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "openapi/non-enum-parameter",
+        "openapi/missing-response-envelope",
+        "openapi/missing-security",
+        "openapi/route-overlap",
+    ] {
+        assert!(rules.contains(&expected), "missing {expected} in {rules:?}");
+    }
+
+    // `report` surfaces the unmatched `empty-group` OpenAPI glob as a zombie rule
+    let rep = common::run_cli(repo.path(), cfg_dir.path(), &["report", "--format", "json"]);
+    assert_eq!(rep.status.code(), Some(0));
+    let rep_json: serde_json::Value = serde_json::from_slice(&rep.stdout).unwrap();
+    assert!(
+        rep_json["zombie_rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|z| z["rule_id"].as_str() == Some("openapi/group/empty-group")),
+        "expected empty-group zombie rule in {:?}",
+        rep_json["zombie_rules"]
+    );
+
+    // Invalid route prefix without leading `/` fails with exit code 2
+    fs::write(
+        repo.path().join("tea-guard.yaml"),
+        "version: 1\nopenapi:\n  paths: [\"api/**/*.yaml\"]\n  route_prefixes: [\"api/v1\"]\n",
+    )
+    .unwrap();
+    let bad = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--all"]);
+    assert_eq!(bad.status.code(), Some(2));
+}

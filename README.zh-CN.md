@@ -16,7 +16,7 @@
 
 ## 核心保障
 
-1. **内置引擎零外部运行时**：`graph`、`structure`、`docs`、`co_change`、`size`、`pattern` 与 `radar` 完全依靠内置 Tree-sitter 语法解析器与本地文件系统/Git 元数据运行。
+1. **内置引擎零外部运行时**：`graph`、`structure`、`docs`、`co_change`、`openapi`、`size`、`pattern` 与 `radar` 完全依靠内置 Tree-sitter 语法解析器与本地文件系统/Git 元数据运行。
 2. **外部插件默认拒绝（fail-closed）**：`tea-guard.yaml` 中声明的外部命令绝不静默执行，必须经本地授权（`tea-guard trust`）、CI 指纹白名单（`--trust-plugin <id>=<sha256>` / `TEA_GUARD_TRUSTED_PLUGINS`）或显式全量授权（`--trust-plugins`）。
 3. **零配置开箱即用**：在没有 `tea-guard.yaml` 的任意仓库直接运行 `tea-guard check`，即自动启用内置增量体量棘轮、新增循环依赖拦截与高置信度代码/测试坏味道 preset。
 4. **静态盲区保守放行**：动态导入、未解析的内部通配导入与 Go dot-import 绝不在 `check` 中制造误报，仅在 `--verbose` 与 `report` 中如实披露（JVM 外部通配符导入仍会生成外部依赖边，避免绕过 `forbid_imports`）。
@@ -154,6 +154,7 @@ size:
 - `structure`：`paths`、`exclude`、`forbid_dir_names`、`forbid_paths`（退役路径墓碑）、`max_files_per_dir`、`max_subdirs_per_dir`、`max_depth` 与目录级 `overrides`。
 - `docs`：可选的仓内路径防漂移检查（`paths`、`exclude`、`roots`、`ignore_patterns`），支持 `README.md`、`REVIEW.md`、`AGENTS.md`、`docs/**/*.md` 与项目 Skill，在 `--diff` 和 `--all` 模式下均生效并跳过代码块与非根路径词元。
 - `co_change`：diff 模式跨文件协同改动契约（`id`、`when`、`exclude`、可选针对增删改行的 `when_matching` 正则、`require`、`require_all`），确保源改动或删除时同步更新派生文件、清单或迁移脚本。
+- `openapi`：可选的纯静态 OpenAPI 3.0/3.1（YAML/JSON）契约门禁（`paths`、`exclude`、多分组 `groups`、`route_prefixes`、`require_operation_id`、`allowed_tags`、`require_security`、`forbid_route_overlap`、`require_explicit_response_fields`、`require_enum_parameters`、`require_response_envelope`、`forbid_remote_refs`），支持仓内受限 `$ref` 解析与循环检测。
 - `size`：四态增量棘轮（`exclude_tests`、`max_file_lines`、`max_func_lines`、`max_cyclomatic`、`legacy_growth_limit`、`legacy_func_growth_limit`、`exclude` 与按路径分档的 `overrides`）。
 - `languages`：Monorepo 多 `tsconfig.json` 就近自动发现（或显式 `languages.typescript.tsconfig`）、Go `go.work`/`go.mod` 与仓内受限本地 `replace` 解析、Python `source_roots`、Rust crate 解析、共享 JVM（`java`/`kotlin`/`scala`）自动推导/可配 `source_roots`、跨语言解析、外部通配符依赖边及高置信内联全限定注解/类型提取（仅源码级静态分析，字节码/反射分析不在核心范围内）、Swift SPM 模块自动发现（`languages.swift.module_roots`）、PHP `composer.json` PSR-4 与命名空间索引（`languages.php.source_roots`）、Ruby `require`/`require_relative`（`languages.ruby.source_roots`）、C# 命名空间与类型索引、C/C++ `#include` 解析（`languages.c.include_dirs` / `languages.cpp.include_dirs`）及 Lua `require` 解析（`languages.lua.source_roots`）。
 - `pattern`：内置 `presets` 与自定义 `rules`（`regex` 支持可选 `mask_comments_and_strings: true` 语法树遮罩与线性时间 `multiline: true`，或 Tree-sitter `query` + `language`），`--diff` 模式下支持多行跨度与块内纯删除锚点精确命中。

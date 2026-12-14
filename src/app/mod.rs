@@ -2,7 +2,7 @@ mod init;
 
 use crate::cli::{CheckArgs, Cli, Commands, ReportArgs};
 use crate::config::{self, EffectiveConfig};
-use crate::engine::{co_change, docs, graph, pattern, plugin, radar, size, structure};
+use crate::engine::{co_change, docs, graph, openapi, pattern, plugin, radar, size, structure};
 use crate::fs::{self, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
@@ -126,7 +126,7 @@ fn run_check_engines(
     plugin_ctx: &plugin::PluginRunContext<'_>,
 ) -> Result<(Vec<Diagnostic>, Vec<IgnoreDirective>), AppError> {
     let changed_set = baseline.map(|b| &b.changed_files);
-    let ((graph_res, size_res), (pattern_res, ((structure_res, (docs_res, co_change_res)), plugin_res))) = rayon::join(
+    let ((graph_res, size_res), (pattern_res, ((structure_res, (docs_res, (co_change_res, openapi_res))), plugin_res))) = rayon::join(
         || {
             rayon::join(
                 || graph::run_graph(&cfg.graph, all_edges, changed_set),
@@ -144,7 +144,12 @@ fn run_check_engines(
                                 || {
                                     rayon::join(
                                         || docs::run_docs(repo_root, &cfg.docs, files),
-                                        || co_change::run_co_change(&cfg.co_change, files, baseline),
+                                        || {
+                                            rayon::join(
+                                                || co_change::run_co_change(&cfg.co_change, files, baseline),
+                                                || openapi::run_openapi(&cfg.openapi, files),
+                                            )
+                                        },
                                     )
                                 },
                             )
@@ -164,6 +169,7 @@ fn run_check_engines(
     raw_diags.extend(structure_res?);
     raw_diags.extend(docs_res?);
     raw_diags.extend(co_change_res?);
+    raw_diags.extend(openapi_res?);
     raw_diags.extend(plugin_res?);
     raw_diags.extend(check_primitive_entries(cfg, files));
     Ok((raw_diags, pattern_out.ignores))
@@ -337,6 +343,7 @@ fn cmd_report(
     rule_matches.extend(structure::collect_rule_matches(&cfg.structure, &file_paths));
     rule_matches.extend(docs::collect_rule_matches(&cfg.docs, &file_paths));
     rule_matches.extend(co_change::collect_rule_matches(&cfg.co_change, &file_paths));
+    rule_matches.extend(openapi::collect_rule_matches(&cfg.openapi, &file_paths));
     rule_matches.extend(collect_primitive_entry_matches(&cfg, &file_paths));
 
     let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(&files, &parsed_map);
@@ -482,6 +489,9 @@ fn collect_stale_ignores(
         raw_diags.extend(d);
     }
     if let Ok(d) = docs::run_docs(repo_root, &cfg.docs, files) {
+        raw_diags.extend(d);
+    }
+    if let Ok(d) = openapi::run_openapi(&cfg.openapi, files) {
         raw_diags.extend(d);
     }
     raw_diags.extend(check_primitive_entries(cfg, files));

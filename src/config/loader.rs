@@ -1,3 +1,4 @@
+use super::openapi::{validate_openapi, OpenApiConfig};
 use super::types::{
     default_true, CoChangeRule, CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule,
     GraphConfig, LanguagesConfig, NoCyclesRule, PatternConfig, PatternRule, PluginConfig,
@@ -58,6 +59,8 @@ struct RawConfig {
     #[serde(default)]
     co_change: Vec<CoChangeRule>,
     #[serde(default)]
+    openapi: OpenApiConfig,
+    #[serde(default)]
     radar: RadarConfig,
 }
 
@@ -94,6 +97,7 @@ pub fn default_config() -> EffectiveConfig {
         structure: StructureConfig::default(),
         docs: DocsConfig::default(),
         co_change: Vec::new(),
+        openapi: OpenApiConfig::default(),
         radar: RadarConfig::default(),
     }
 }
@@ -148,6 +152,7 @@ pub fn parse_config_str(
     validate_structure(&raw.structure)?;
     validate_docs(&raw.docs)?;
     validate_co_change(&raw.co_change)?;
+    validate_openapi(&raw.openapi)?;
     validate_radar(&raw.radar)?;
     validate_plugins(&raw.plugins)?;
 
@@ -167,6 +172,7 @@ pub fn parse_config_str(
         structure: raw.structure,
         docs: raw.docs,
         co_change: raw.co_change,
+        openapi: raw.openapi,
         radar: raw.radar,
     })
 }

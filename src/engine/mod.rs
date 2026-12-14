@@ -1,6 +1,7 @@
 pub mod co_change;
 pub mod docs;
 pub mod graph;
+pub mod openapi;
 pub mod pattern;
 pub mod plugin;
 pub mod radar;
