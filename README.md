@@ -59,7 +59,7 @@ tea-guard check
 # Run full-repository check with compact agent-friendly output
 tea-guard check --all --format agent
 
-# Generate a starter tea-guard.yaml (auto-detects languages, tests, docs)
+# Generate a starter tea-guard.yaml (auto-detects languages, tests, docs, SQL migrations, OpenAPI)
 tea-guard init
 
 # Run read-only entropy report (always exits 0 when config is valid)
@@ -130,10 +130,10 @@ size:
 
 | Command | Purpose |
 |---------|---------|
-| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | Enforce rules. Defaults to `--diff HEAD` in Git repos with commits; falls back to `--all` with a note if no Git commits exist. |
+| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | Enforce rules. Defaults to `--diff HEAD` in Git repos with commits; falls back to `--all` with a note if no Git commits exist. Supports GitHub Actions inline annotations (`github`) and SARIF 2.1.0 (`sarif`). |
 | `tea-guard report [--format human\|agent\|json] [--exclude-tests] [--verbose]` | Read-only entropy radar (hotspots, directory fix-streak alerts, file growth, zombie rules, orphan modules, stale ignores, stale overrides, ignores, unresolved imports). Never executes external plugins. |
 | `tea-guard trust` | Record SHA-256 trust fingerprints for the current repository's configured plugins in the user trust ledger (`0600` atomic JSON, outside the repo). |
-| `tea-guard init [--force] [--minimal]` | Auto-detect the repository (languages, tests, docs, TSX views) and write a ready-to-pass `tea-guard.yaml` (or static template with `--minimal`). Fails with exit code `2` if `tea-guard.yaml` already exists unless `--force` is passed. |
+| `tea-guard init [--force] [--minimal]` | Auto-detect the repository (languages, tests, docs, TSX views, SQL migrations & dialect, OpenAPI 3.x specs) and write a ready-to-pass `tea-guard.yaml` (or static template with `--minimal`). Fails with exit code `2` if `tea-guard.yaml` already exists unless `--force` is passed. |
 
 | Exit Code | Meaning |
 |-----------|---------|

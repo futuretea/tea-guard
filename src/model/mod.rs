@@ -366,6 +366,13 @@ pub struct RepoInitProfile {
     pub doc_paths: Vec<String>,
     pub broken_doc_files: Vec<String>,
     pub existing_cycles: usize,
+    pub sql_paths: Vec<String>,
+    pub sql_exclude: Vec<String>,
+    pub sql_dialect: Option<String>,
+    pub sql_preset: Option<String>,
+    pub size_excludes: Vec<String>,
+    pub openapi_paths: Vec<String>,
+    pub openapi_active: bool,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -1,19 +1,23 @@
-use crate::cli::OutputFormat;
+mod ci;
+
+use crate::cli::{CheckOutputFormat, OutputFormat};
 use crate::model::{CheckReport, RadarReport, Severity, UnresolvedImport};
 use std::fmt::Write;
 
 pub fn render_check(
     report: &CheckReport,
-    format: OutputFormat,
+    format: CheckOutputFormat,
     verbose: bool,
     unresolved: &[UnresolvedImport],
 ) -> String {
     match format {
-        OutputFormat::Json => {
+        CheckOutputFormat::Json => {
             serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".to_string())
         }
-        OutputFormat::Agent => render_check_agent(report, verbose, unresolved),
-        OutputFormat::Human => render_check_human(report, verbose, unresolved),
+        CheckOutputFormat::Agent => render_check_agent(report, verbose, unresolved),
+        CheckOutputFormat::Human => render_check_human(report, verbose, unresolved),
+        CheckOutputFormat::Github => ci::render_check_github(report),
+        CheckOutputFormat::Sarif => ci::render_check_sarif(report),
     }
 }
 

@@ -8,6 +8,15 @@ pub enum OutputFormat {
     Json,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CheckOutputFormat {
+    Human,
+    Agent,
+    Json,
+    Github,
+    Sarif,
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "tea-guard",
@@ -50,8 +59,8 @@ pub struct CheckArgs {
     pub all: bool,
 
     /// Output format
-    #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
-    pub format: OutputFormat,
+    #[arg(long, value_enum, default_value_t = CheckOutputFormat::Human)]
+    pub format: CheckOutputFormat,
 
     /// Explicitly trust and execute all configured external plugins unconditionally (avoid on untrusted PR CI)
     #[arg(long)]

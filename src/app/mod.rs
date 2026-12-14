@@ -1,4 +1,5 @@
 mod init;
+mod init_detect;
 
 use crate::cli::{CheckArgs, Cli, Commands, ReportArgs};
 use crate::config::{self, EffectiveConfig};

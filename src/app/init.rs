@@ -1,3 +1,4 @@
+use super::init_detect::{detect_openapi_init, detect_sql_init};
 use crate::cli::InitArgs;
 use crate::config::{self, DocsConfig};
 use crate::engine::{docs, graph};
@@ -72,6 +73,10 @@ fn build_init_profile(repo_root: &Path) -> RepoInitProfile {
     let (has_oversized_tsx, existing_cycles) = probe_init_parsed(repo_root, &files);
     let doc_paths = detect_doc_paths(&files);
     let broken_doc_files = probe_broken_docs(repo_root, &doc_paths, &files);
+    let sql_det = detect_sql_init(&files);
+    let openapi_det = detect_openapi_init(&files);
+    let mut size_excludes = sql_det.size_excludes;
+    size_excludes.extend(openapi_det.size_excludes);
 
     RepoInitProfile {
         languages,
@@ -81,6 +86,13 @@ fn build_init_profile(repo_root: &Path) -> RepoInitProfile {
         doc_paths,
         broken_doc_files,
         existing_cycles,
+        sql_paths: sql_det.paths,
+        sql_exclude: sql_det.exclude,
+        sql_dialect: sql_det.dialect,
+        sql_preset: sql_det.preset,
+        size_excludes,
+        openapi_paths: openapi_det.paths,
+        openapi_active: openapi_det.active,
     }
 }
 

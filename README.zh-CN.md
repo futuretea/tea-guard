@@ -59,7 +59,7 @@ tea-guard check
 # 跑全仓库检查并输出适合 Agent 消费的紧凑格式
 tea-guard check --all --format agent
 
-# 自动探测语言、测试与文档结构，生成开箱通过的 tea-guard.yaml
+# 自动探测语言、测试、文档、SQL 迁移与 OpenAPI 规范，生成开箱通过的 tea-guard.yaml
 tea-guard init
 
 # 跑只读熵体检报告（配置合法时恒定退出码 0）
@@ -130,10 +130,10 @@ size:
 
 | 命令 | 说明 |
 |------|------|
-| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | 执行规则门禁。在有提交历史的 Git 仓库中默认按 `--diff HEAD` 增量运行；无提交历史时自动回退为 `--all` 并提示。 |
+| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | 执行规则门禁。在有提交历史的 Git 仓库中默认按 `--diff HEAD` 增量运行；无提交历史时自动回退为 `--all` 并提示。支持 GitHub Actions PR 行内注解（`github`）与 SARIF 2.1.0（`sarif`）。 |
 | `tea-guard report [--format human\|agent\|json] [--exclude-tests] [--verbose]` | 只读熵体检雷达（高频大文件热点、目录连续 `fix` 熔断、净增排行、僵尸规则、零入度孤岛模块、失效 `ignore`、冗余放宽 `override`、豁免统计与解析盲区）。永不执行外部插件。 |
 | `tea-guard trust` | 为当前仓库配置的外部插件计算 SHA-256 指纹并写入仓库外的用户信任账本（`0600` 原子写 JSON）。 |
-| `tea-guard init [--force] [--minimal]` | 自动探测仓库（语言、测试、文档、TSX 视图）生成开箱通过的 `tea-guard.yaml`（加 `--minimal` 生成静态样板）。文件已存在且未加 `--force` 时以退出码 `2` 拒绝覆盖。 |
+| `tea-guard init [--force] [--minimal]` | 自动探测仓库（语言、测试、文档、TSX 视图、SQL 迁移与方言、OpenAPI 3.x 规范）生成开箱通过的 `tea-guard.yaml`（加 `--minimal` 生成静态样板）。文件已存在且未加 `--force` 时以退出码 `2` 拒绝覆盖。 |
 
 | 退出码 | 含义 |
 |--------|------|
