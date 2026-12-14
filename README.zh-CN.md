@@ -50,6 +50,14 @@ cargo install --git https://github.com/futuretea/tea-guard
 cargo install --path .
 ```
 
+### AI Agent Skill
+
+本仓库内置独立的通用 Agent Skill（[skills/tea-guard/SKILL.md](skills/tea-guard/SKILL.md)），帮助 AI 编码助手正确使用 `--format agent`、遵守插件信任与锁定规则红线，并通过 `tea-guard test` 验证自定义规则：
+
+```bash
+npx skills add futuretea/tea-guard
+```
+
 ## 快速上手
 
 ```bash

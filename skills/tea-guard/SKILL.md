@@ -1,0 +1,69 @@
+---
+name: tea-guard
+description: Use the tea-guard cross-language static architecture, OpenAPI/SQL contract, and repository entropy gate CLI (`check`, `report`, `init`, `test`, `trust`) safely and effectively.
+---
+
+# tea-guard Agent Skill
+
+Guide AI coding agents to run, configure, and maintain `tea-guard` — a single-binary, zero-runtime, pure-static repository entropy and contract gate across TypeScript/JavaScript, Go, Python, Rust, Java, Kotlin, Scala, Swift, PHP, Ruby, C#, C/C++, and Lua.
+
+## Core Rules
+
+1. **Prefer `--format agent` and default incremental diff mode**: Run `tea-guard check --format agent` during development (automatically checks changes against `HEAD` in Git repositories and emits compact `why`/`hint` guidance). Use `--all` for full-repository audits or verifying new config rules. Use `--format github` or `--format sarif` for CI integration.
+2. **Never trust external plugins without explicit user approval**: Never run `tea-guard trust` or pass `--trust-plugins` on your own. When `plugin/untrusted` fires, show the user each plugin's `id`, `argv`, `cwd`, and `protocol` from `tea-guard.yaml` and wait for approval. In CI, recommend pinned digests (`--trust-plugin <id>=<sha256>` or `TEA_GUARD_TRUSTED_PLUGINS`) instead of `--trust-plugins`.
+3. **Never bypass gates to turn CI green**: Do not add `tea-guard:ignore`, add rules to `disable`, relax numeric thresholds, edit `locked` parent configs, or run `tea-guard check --write-baseline` to hide newly introduced violations. Fix the root cause using the diagnostic `hint` first; only add an inline ignore (`tea-guard:ignore <rule_id> -- <reason>`) or refresh an external baseline for genuine legacy debt after explaining the trade-off and getting user approval. Security and governance rules (`plugin/untrusted`, `meta/invalid-ignore`, `meta/baseline-*`, `meta/locked-*`, and `error`-level `meta/empty-rule-match`) can never be suppressed.
+4. **Respect exit codes strictly**:
+   - `0`: Check passed (or `report` / `init` / `trust` / `test` succeeded).
+   - `1`: One or more `error` diagnostics, failing `tea-guard test` fixtures, or untrusted plugins (`plugin/untrusted`). Fix the code, rule, or obtain plugin approval.
+   - `2`: Configuration/baseline/inheritance error, violated `locked` policy, invalid glob/regex/query/`--diff` ref, escaping `cwd`/path, or broken plugin protocol. Fix configuration or environment first — never treat exit `2` as an ordinary lint failure.
+5. **Keep `tea-guard` in its lane**: `tea-guard` enforces pure-static repository boundaries, size ratchets, static OpenAPI/SQL contracts, and governance invariants. Keep native type checkers, compilers, dependency-tree resolvers, and runtime tests (`tsc`, `golangci-lint`, `ruff`, `clippy`, Maven/Gradle) running alongside it.
+
+## Workflows
+
+### 1. Detect Installation & Quick Run
+
+1. Check for an existing binary locally without hitting the network: `command -v tea-guard` or `test -x node_modules/.bin/tea-guard` (invoke via `./node_modules/.bin/tea-guard` or the project's package manager such as `pnpm exec tea-guard` only after confirming it is installed).
+2. If not installed, stop and offer official installation options instead of downloading unverified scripts:
+   - npm / pnpm (prebuilt native binaries, zero `postinstall`): `npx @futuretea/tea-guard check --format agent` or `pnpm add -D @futuretea/tea-guard`
+   - GitHub Releases (offline / non-Node environments): download the platform archive and verify `SHA256SUMS.txt` from `https://github.com/futuretea/tea-guard/releases`
+   - Cargo: `cargo install --git https://github.com/futuretea/tea-guard`
+3. Run zero-config checks immediately even without `tea-guard.yaml`:
+   ```bash
+   tea-guard check --format agent
+   tea-guard report --format agent
+   ```
+
+### 2. Initialize & Configure `tea-guard.yaml`
+
+1. Generate a starter config tailored to the repository (auto-detects languages, tests, docs, SQL migrations & dialect, and OpenAPI 3.x specs):
+   ```bash
+   tea-guard init
+   ```
+   Use `--minimal` for a minimal static template. Never pass `--force` to overwrite an existing `tea-guard.yaml` without user confirmation.
+2. Add only deterministic, low-false-positive invariants (check `tea-guard --help`, `tea-guard init --minimal`, or `https://github.com/futuretea/tea-guard` for full options):
+   - **Architecture boundaries**: `graph` (`layer_stacks`, `isolate`, `no_cycles`, `forbid_imports`, `no_relative_parent`) and single-entry `primitives`. Remember single `*` does not cross `/` (use `src/features/*/**` for sibling domain isolation).
+   - **Structure, docs & sync**: `structure` (directory caps/depth/tombstones), `docs` (broken backticked repo path links), and `co_change` (diff-mode cross-file sync contracts).
+   - **Static contracts**: `openapi` (OpenAPI 3.0/3.1 JSON/YAML contracts) and `sql` (start with `preset: safe` or dialect-aware `preset: recommended` and override individual flags as needed).
+   - **Size & patterns**: `size` (`exclude_tests`, per-path `overrides`) and `pattern.rules` (`regex` with `mask_comments_and_strings: true` and `multiline: true`, or Tree-sitter `query` + `language`).
+   - **Team governance**:
+     - `baseline`: external YAML baseline for comment-less artifacts (JSON OpenAPI, immutable SQL migrations) with `fail_on_stale: true` and optional `require_reason`/`require_owner`.
+     - `governance.on_empty_rule: warn | error`: catch dead globs that match 0 repository files.
+     - `extends` + `locked`: repository-confined config inheritance (optional `sha256` pinning) and tamper-resistant locked rules (`forbid_inline_ignore`, `forbid_baseline`, `forbid_global_exclude`).
+3. Verify new rules before finishing:
+   - Run `tea-guard check --all --format agent` on a clean `HEAD` to verify 0 false positives.
+   - Add `pass/` and `fail/` fixtures under `.tea-guard/tests/<rule_id>/` (or `governance.fixtures_dir`) and run `tea-guard test --format agent` (pure-static, never runs plugins) to prove rules actually fire and stay quiet on clean code.
+
+### 3. Daily Gate & Read-Only Entropy Report
+
+1. After code changes, run `tea-guard check --format agent` and fix reported root causes (split oversized files/functions, resolve forbidden imports/cycles, fix OpenAPI/SQL contract issues) until exit code `0`.
+2. Periodically run read-only `tea-guard report --format agent` (add `--exclude-tests` to focus on production code) to review `ALERT radar/fix-streak`, `HOTSPOT`, `CROSS_DOMAIN_FIX`, `BYPASS`, `ORPHAN`, `ZOMBIE`, `STALE_IGNORE`, and `STALE_OVERRIDE` signals and schedule targeted cleanup separately from unrelated feature edits.
+
+## Anti-Patterns
+
+| Anti-Pattern | What to Do Instead |
+|---|---|
+| Running `tea-guard trust` or `--trust-plugins` automatically after `plugin/untrusted` | Show the plugin `id`/`argv`/`cwd`/`protocol` to the user and wait for explicit approval |
+| Running `--write-baseline` or adding `tea-guard:ignore` to silence new violations | Fix the root cause per diagnostic `hint`; only baseline/ignore legacy debt with user confirmation |
+| Writing `isolate.pattern: "src/features/*"` (misses nested files) | Use `"src/features/*/**"` because `*` does not cross `/` |
+| Treating exit code `2` (config/lock/baseline error) as an ignorable warning | Repair the invalid config/baseline or escalate to the user before continuing |
+| Shipping custom rules without negative-proof verification | Add `pass/` + `fail/` fixtures and run `tea-guard test --format agent` |
