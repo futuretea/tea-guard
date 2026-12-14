@@ -54,7 +54,7 @@ pub(super) struct RawSqlConfig {
     #[serde(default)]
     pub(super) preset: Option<SqlPresetKind>,
     #[serde(default)]
-    pub(super) dialect: SqlDialectKind,
+    pub(super) dialect: Option<SqlDialectKind>,
     #[serde(default)]
     pub(super) paths: Vec<String>,
     #[serde(default)]
@@ -260,10 +260,11 @@ fn preset_base_sql(dialect: SqlDialectKind, preset: Option<SqlPresetKind>) -> Sq
 }
 
 pub(super) fn resolve_sql(raw: RawSqlConfig) -> Result<SqlConfig, AppError> {
-    let base = preset_base_sql(raw.dialect, raw.preset);
+    let dialect = raw.dialect.unwrap_or(SqlDialectKind::Generic);
+    let base = preset_base_sql(dialect, raw.preset);
     let cfg = SqlConfig {
         preset: raw.preset,
-        dialect: raw.dialect,
+        dialect,
         paths: raw.paths,
         exclude: raw.exclude,
         forbid_destructive_ddl: raw.forbid_destructive_ddl.unwrap_or(base.forbid_destructive_ddl),

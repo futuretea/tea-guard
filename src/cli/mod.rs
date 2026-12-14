@@ -46,6 +46,8 @@ pub enum Commands {
     Trust,
     /// Create a starter tea-guard.yaml configuration file
     Init(InitArgs),
+    /// Run pure-static pass/fail self-verification fixture tests for configured rules
+    Test(TestArgs),
 }
 
 #[derive(Debug, Args)]
@@ -70,6 +72,10 @@ pub struct CheckArgs {
     /// Repeatable; can also be supplied via `TEA_GUARD_TRUSTED_PLUGINS` (comma or newline separated).
     #[arg(long = "trust-plugin", value_name = "ID=SHA256")]
     pub trust_plugin: Vec<String>,
+
+    /// Write or refresh the configured external baseline file from a full repository scan
+    #[arg(long, conflicts_with = "diff")]
+    pub write_baseline: bool,
 
     /// Include unresolved import blind spots in output
     #[arg(long)]
@@ -100,4 +106,15 @@ pub struct InitArgs {
     /// Write the minimal static template instead of scanning the repository
     #[arg(long)]
     pub minimal: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct TestArgs {
+    /// Repository-relative directory containing pass/fail rule fixtures (defaults to governance.fixtures_dir or .tea-guard/tests)
+    #[arg(long)]
+    pub fixtures: Option<PathBuf>,
+
+    /// Output format
+    #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
+    pub format: OutputFormat,
 }

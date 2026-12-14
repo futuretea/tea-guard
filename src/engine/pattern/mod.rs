@@ -9,8 +9,8 @@ pub use ignore::collect_ignores;
 use crate::config::{PatternConfig, PatternRule};
 use crate::lang::ParsedFile;
 use crate::model::{
-    normalize_rel_path, AppError, Diagnostic, DiffBaseline, EngineKind, FileSnapshot,
-    IgnoreDirective, Language, RuleMatchCount,
+    assign_fingerprints_with_diff_priority, normalize_rel_path, normalize_snippet_anchor, AppError,
+    Diagnostic, DiffBaseline, EngineKind, FileSnapshot, IgnoreDirective, Language, RuleMatchCount,
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use presets::{run_presets, Presets};
@@ -55,9 +55,10 @@ pub fn run_pattern(
             continue;
         }
         let parsed = parsed_map.get(file.rel_path.as_str()).copied();
+        let mut file_entries: Vec<(Diagnostic, bool)> = Vec::new();
         if presets.any() {
             if let Some(pf) = parsed {
-                run_presets(presets, file, pf, baseline, &mut diagnostics);
+                run_presets(presets, file, pf, baseline, &mut file_entries);
             }
         }
         let mut masked_cache: Option<String> = None;
@@ -78,15 +79,17 @@ pub fn run_pattern(
                     } else {
                         file.content.as_str()
                     };
-                    run_regex(cr, re, target_text, file, baseline, &mut diagnostics);
+                    run_regex(cr, re, target_text, file, baseline, &mut file_entries);
                 }
                 CompiledMatcher::Query(qs) => {
                     if let Some(pf) = parsed {
-                        run_query(cr, qs, file, pf, baseline, &mut diagnostics);
+                        run_query(cr, qs, file, pf, baseline, &mut file_entries);
                     }
                 }
             }
         }
+        assign_fingerprints_with_diff_priority(&mut file_entries);
+        diagnostics.extend(file_entries.into_iter().filter_map(|(d, in_diff)| in_diff.then_some(d)));
     }
 
     let (ignores, ignore_errs) = collect_ignores(files, parsed_map);
@@ -251,13 +254,15 @@ fn run_regex(
     target_text: &str,
     file: &FileSnapshot,
     baseline: Option<&DiffBaseline>,
-    out: &mut Vec<Diagnostic>,
+    out: &mut Vec<(Diagnostic, bool)>,
 ) {
     if !cr.rule.multiline {
         for (idx, text) in target_text.lines().enumerate() {
             let line = idx + 1;
-            if line_allowed(baseline, &file.rel_path, line) && re.is_match(text) {
-                out.push(rule_diag(cr, &file.rel_path, line));
+            if re.is_match(text) {
+                let raw_line = file.content.lines().nth(idx).unwrap_or(text);
+                let in_diff = line_allowed(baseline, &file.rel_path, line);
+                out.push((rule_diag(cr, &file.rel_path, line, raw_line), in_diff));
             }
         }
         return;
@@ -269,8 +274,10 @@ fn run_regex(
         let start_line = byte_offset_to_line(&line_starts, m.start());
         let end_byte = m.end().saturating_sub(1).max(m.start());
         let end_line = byte_offset_to_line(&line_starts, end_byte).max(start_line);
-        if span_allowed(baseline, &file.rel_path, start_line, end_line) && seen.insert(start_line) {
-            out.push(rule_diag(cr, &file.rel_path, start_line));
+        if seen.insert(start_line) {
+            let snippet = file.content.get(m.start()..m.end()).unwrap_or(m.as_str());
+            let in_diff = span_allowed(baseline, &file.rel_path, start_line, end_line);
+            out.push((rule_diag(cr, &file.rel_path, start_line, snippet), in_diff));
         }
     }
 }
@@ -298,7 +305,7 @@ fn run_query(
     file: &FileSnapshot,
     parsed: &ParsedFile,
     baseline: Option<&DiffBaseline>,
-    out: &mut Vec<Diagnostic>,
+    out: &mut Vec<(Diagnostic, bool)>,
 ) {
     let Some((_, query)) = queries.iter().find(|(l, _)| *l == parsed.language) else {
         return;
@@ -318,13 +325,18 @@ fn run_query(
             span_start = span_start.min(s);
             span_end = span_end.max(e);
         }
-        if span_allowed(baseline, &file.rel_path, span_start, span_end) && seen.insert(diag_line) {
-            out.push(rule_diag(cr, &file.rel_path, diag_line));
+        if seen.insert(diag_line) {
+            let snippet = cap
+                .node
+                .utf8_text(file.content.as_bytes())
+                .unwrap_or_default();
+            let in_diff = span_allowed(baseline, &file.rel_path, span_start, span_end);
+            out.push((rule_diag(cr, &file.rel_path, diag_line, snippet), in_diff));
         }
     }
 }
 
-fn rule_diag(cr: &CompiledRule<'_>, rel_path: &str, line: usize) -> Diagnostic {
+fn rule_diag(cr: &CompiledRule<'_>, rel_path: &str, line: usize, snippet: &str) -> Diagnostic {
     let mut d = Diagnostic::new(
         &cr.rule_id,
         EngineKind::Pattern,
@@ -333,6 +345,10 @@ fn rule_diag(cr: &CompiledRule<'_>, rel_path: &str, line: usize) -> Diagnostic {
         line,
         &cr.rule.message,
     );
+    let anchor = normalize_snippet_anchor(snippet);
+    if !anchor.is_empty() {
+        d = d.with_fingerprint_key(anchor);
+    }
     if let Some(why) = &cr.rule.why {
         d = d.with_why(why);
     }

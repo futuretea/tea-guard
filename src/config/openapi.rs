@@ -21,6 +21,51 @@ pub struct OpenApiGroupConfig {
     pub allowed_tags: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawOpenApiConfig {
+    #[serde(default)]
+    pub(super) paths: Vec<String>,
+    #[serde(default)]
+    pub(super) exclude: Vec<String>,
+    #[serde(default)]
+    pub(super) groups: Vec<OpenApiGroupConfig>,
+    #[serde(default)]
+    pub(super) route_prefixes: Vec<String>,
+    pub(super) require_operation_id: Option<bool>,
+    #[serde(default)]
+    pub(super) allowed_tags: Vec<String>,
+    pub(super) require_security: Option<bool>,
+    pub(super) forbid_route_overlap: Option<bool>,
+    pub(super) require_explicit_response_fields: Option<bool>,
+    #[serde(default)]
+    pub(super) require_enum_parameters: Vec<String>,
+    #[serde(default)]
+    pub(super) require_response_envelope: Vec<String>,
+    pub(super) forbid_remote_refs: Option<bool>,
+    pub(super) severity: Option<Severity>,
+}
+
+pub(super) fn resolve_openapi(raw: RawOpenApiConfig) -> Result<OpenApiConfig, AppError> {
+    let cfg = OpenApiConfig {
+        paths: raw.paths,
+        exclude: raw.exclude,
+        groups: raw.groups,
+        route_prefixes: raw.route_prefixes,
+        require_operation_id: raw.require_operation_id.unwrap_or(false),
+        allowed_tags: raw.allowed_tags,
+        require_security: raw.require_security.unwrap_or(false),
+        forbid_route_overlap: raw.forbid_route_overlap.unwrap_or(true),
+        require_explicit_response_fields: raw.require_explicit_response_fields.unwrap_or(false),
+        require_enum_parameters: raw.require_enum_parameters,
+        require_response_envelope: raw.require_response_envelope,
+        forbid_remote_refs: raw.forbid_remote_refs.unwrap_or(true),
+        severity: raw.severity.unwrap_or(Severity::Error),
+    };
+    validate_openapi(&cfg)?;
+    Ok(cfg)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenApiConfig {

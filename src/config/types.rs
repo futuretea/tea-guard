@@ -487,6 +487,10 @@ pub struct EffectiveConfig {
     pub openapi: super::openapi::OpenApiConfig,
     pub sql: super::sql::SqlConfig,
     pub radar: RadarConfig,
+    pub baseline: super::governance::BaselineConfig,
+    pub governance: super::governance::GovernanceConfig,
+    pub locked: super::governance::LockedConfig,
+    pub config_digest: Option<String>,
 }
 
 pub(crate) fn default_true() -> bool {

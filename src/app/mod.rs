@@ -1,19 +1,23 @@
+mod baseline;
 mod init;
 mod init_detect;
+mod report;
+mod rule_health;
+mod self_test;
 
-use crate::cli::{CheckArgs, Cli, Commands, ReportArgs};
+use crate::cli::{CheckArgs, Cli, Commands};
 use crate::config::{self, EffectiveConfig};
-use crate::engine::{co_change, docs, graph, openapi, pattern, plugin, radar, size, sql, structure};
+use crate::engine::{co_change, docs, graph, openapi, pattern, plugin, size, sql, structure};
 use crate::fs::{self, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
-    ignore_matches_diag, is_test_path, normalize_rel_path, sort_diagnostics, AppError, CheckReport,
-    Diagnostic, DiffBaseline, EngineKind, IgnoreDirective, ImportEdge, Language, RadarInput,
-    RuleMatchCount, Severity, SourceFileMeta, StaleIgnoreEntry, UnresolvedImport,
+    assign_fingerprints, ignore_matches_diag, sort_diagnostics, AppError, CheckReport, Diagnostic,
+    DiffBaseline, EngineKind, IgnoreDirective, ImportEdge, RuleMatchCount, Severity,
+    UnresolvedImport,
 };
 use globset::GlobBuilder;
 use crate::output;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const UNSUPPRESSIBLE_RULES: &[&str] = &["plugin/untrusted", "meta/invalid-ignore"];
@@ -29,9 +33,10 @@ pub fn run_cli(cli: Cli) -> i32 {
 
     let result = match cli.command {
         Commands::Check(args) => cmd_check(&repo_root, cli.config.as_deref(), &args),
-        Commands::Report(args) => cmd_report(&repo_root, cli.config.as_deref(), &args),
+        Commands::Report(args) => report::cmd_report(&repo_root, cli.config.as_deref(), &args),
         Commands::Trust => cmd_trust(&repo_root, cli.config.as_deref()),
         Commands::Init(args) => init::cmd_init(&repo_root, &args),
+        Commands::Test(args) => self_test::cmd_test(&repo_root, cli.config.as_deref(), &args),
     };
 
     match result {
@@ -66,7 +71,7 @@ fn resolve_diff_baseline(
     extra_excludes: &[String],
     warnings: &mut Vec<String>,
 ) -> Result<(Option<DiffBaseline>, String, Option<String>), AppError> {
-    if args.all {
+    if args.all || args.write_baseline {
         return Ok((None, "all".to_string(), None));
     }
     if let Some(ref rev) = args.diff {
@@ -85,35 +90,58 @@ fn resolve_diff_baseline(
     }
 }
 
-fn is_unsuppressible(diag: &Diagnostic) -> bool {
+pub(super) fn is_unsuppressible(diag: &Diagnostic) -> bool {
     !diag.suppressible || UNSUPPRESSIBLE_RULES.contains(&diag.rule_id.as_str())
 }
 
-fn is_suppressed(diag: &Diagnostic, ignores: &[IgnoreDirective]) -> bool {
-    if is_unsuppressible(diag) {
-        return false;
-    }
-    ignores.iter().any(|ig| ignore_matches_diag(ig, diag))
-}
-
-fn filter_disabled_and_suppressed(
+pub(super) fn filter_disabled_and_suppressed(
     cfg: &EffectiveConfig,
     raw: Vec<Diagnostic>,
     ignores: &[IgnoreDirective],
 ) -> (Vec<Diagnostic>, usize) {
+    let mut enabled: Vec<Diagnostic> = raw
+        .into_iter()
+        .filter(|d| is_unsuppressible(d) || !cfg.disabled.contains(&d.rule_id))
+        .collect();
+    sort_diagnostics(&mut enabled);
+    assign_fingerprints(&mut enabled);
+
     let mut kept = Vec::new();
+    let mut locked_ignore_diags = Vec::new();
+    let mut seen_locked_ignores = std::collections::HashSet::new();
     let mut suppressed_count = 0usize;
-    for d in raw {
-        if !is_unsuppressible(&d) && cfg.disabled.contains(&d.rule_id) {
-            continue;
-        }
-        if is_suppressed(&d, ignores) {
-            suppressed_count += 1;
-            continue;
+    for d in enabled {
+        if !is_unsuppressible(&d) {
+            if let Some(ig) = ignores.iter().find(|ig| ignore_matches_diag(ig, &d)) {
+                if cfg.locked.forbid_inline_ignore && config::is_rule_locked(&cfg.locked, &d.rule_id) {
+                    if seen_locked_ignores.insert((ig.file.clone(), ig.comment_line, d.rule_id.clone())) {
+                        locked_ignore_diags.push(
+                            Diagnostic::new(
+                                "meta/locked-ignore",
+                                EngineKind::Meta,
+                                Severity::Error,
+                                &ig.file,
+                                ig.comment_line,
+                                format!(
+                                    "Inline ignore for locked rule '{}' is forbidden by `locked.forbid_inline_ignore: true`",
+                                    d.rule_id
+                                ),
+                            )
+                            .with_hint("Remove the inline ignore directive and fix the underlying locked rule violation.")
+                            .unsuppressible(),
+                        );
+                    }
+                    kept.push(d);
+                    continue;
+                }
+                suppressed_count += 1;
+                continue;
+            }
         }
         kept.push(d);
     }
-    sort_diagnostics(&mut kept);
+    assign_fingerprints(&mut locked_ignore_diags);
+    kept.extend(locked_ignore_diags);
     (kept, suppressed_count)
 }
 
@@ -180,10 +208,12 @@ fn run_check_engines(
     raw_diags.extend(sql_res?);
     raw_diags.extend(plugin_res?);
     raw_diags.extend(check_primitive_entries(cfg, files));
+    let file_paths: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
+    raw_diags.extend(rule_health::collect_empty_rule_diagnostics(cfg, &file_paths));
     Ok((raw_diags, pattern_out.ignores))
 }
 
-fn check_primitive_entries(
+pub(super) fn check_primitive_entries(
     cfg: &EffectiveConfig,
     files: &[crate::model::FileSnapshot],
 ) -> Vec<Diagnostic> {
@@ -221,7 +251,7 @@ fn check_primitive_entries(
     diags
 }
 
-fn collect_primitive_entry_matches(
+pub(super) fn collect_primitive_entry_matches(
     cfg: &EffectiveConfig,
     files: &[String],
 ) -> Vec<RuleMatchCount> {
@@ -300,242 +330,71 @@ fn cmd_check(
         &plugin_ctx,
     )?;
 
-    let (diagnostics, suppressed_count) = filter_disabled_and_suppressed(&cfg, raw_diags, &ignores);
-    let exit_code = if diagnostics.iter().any(|d| d.severity == Severity::Error) {
-        1
-    } else {
-        0
-    };
+    let (after_inline, inline_suppressed) =
+        filter_disabled_and_suppressed(&cfg, raw_diags, &ignores);
+    if args.write_baseline {
+        let (path, count) = baseline::write_baseline_file(
+            repo_root,
+            &cfg.baseline,
+            &after_inline,
+            |d| {
+                !(is_unsuppressible(d)
+                    || (cfg.locked.forbid_baseline
+                        && config::is_rule_locked(&cfg.locked, &d.rule_id)))
+            },
+        )?;
+        let noun = if count == 1 { "entry" } else { "entries" };
+        return Ok((format!("Wrote {count} baseline {noun} to {path}\n"), 0));
+    }
+    let report = finalize_check_report(
+        repo_root, &cfg, &files, after_inline, inline_suppressed, mode, diff_base, unresolved.len(), warnings,
+    )?;
+    let exit_code = report.exit_code;
+    let rendered = output::render_check(&report, args.format, args.verbose, &unresolved);
+    Ok((rendered, exit_code))
+}
 
-    let report = CheckReport {
+#[allow(clippy::too_many_arguments)]
+fn finalize_check_report(
+    repo_root: &Path,
+    cfg: &EffectiveConfig,
+    files: &[crate::model::FileSnapshot],
+    after_inline: Vec<Diagnostic>,
+    inline_suppressed: usize,
+    mode: String,
+    diff_base: Option<String>,
+    unresolved_import_count: usize,
+    warnings: Vec<String>,
+) -> Result<CheckReport, AppError> {
+    let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
+    let baseline_out = baseline::apply_baseline(
+        repo_root,
+        &cfg.baseline,
+        &cfg.locked,
+        after_inline,
+        files,
+        config_file,
+        mode == "all",
+        |d| !is_unsuppressible(d),
+    )?;
+    let mut diagnostics = baseline_out.diagnostics;
+    sort_diagnostics(&mut diagnostics);
+    let baseline_suppressed_count = baseline_out.suppressed_count;
+    let suppressed_count = inline_suppressed + baseline_suppressed_count;
+    let exit_code = if diagnostics.iter().any(|d| d.severity == Severity::Error) { 1 } else { 0 };
+    Ok(CheckReport {
         schema_version: 1,
         mode,
         diff_base,
         scanned_files: files.len(),
         diagnostics,
         suppressed_count,
-        unresolved_import_count: unresolved.len(),
+        baseline_suppressed_count,
+        unresolved_import_count,
         warnings,
+        config_digest: cfg.config_digest.clone(),
         exit_code,
-    };
-
-    let rendered = output::render_check(&report, args.format, args.verbose, &unresolved);
-    Ok((rendered, exit_code))
-}
-
-fn cmd_report(
-    repo_root: &Path,
-    explicit_config: Option<&Path>,
-    args: &ReportArgs,
-) -> Result<(String, i32), AppError> {
-    let cfg = config::load_config(repo_root, explicit_config)?;
-    let files = fs::scan_repo(repo_root, &cfg.exclude)?;
-    let resolver_ctx = ResolverContext::build(repo_root, &files, &cfg.languages)?;
-    let parsed_files = lang::parse_all(&files, &resolver_ctx);
-    let parsed_map: HashMap<&str, &ParsedFile> = parsed_files
-        .iter()
-        .map(|p| (p.rel_path.as_str(), p))
-        .collect();
-
-    let file_paths: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
-    let file_lines: BTreeMap<String, usize> = files
-        .iter()
-        .filter(|f| !args.exclude_tests || !is_test_path(&f.rel_path))
-        .map(|f| (f.rel_path.clone(), f.line_count))
-        .collect();
-
-    let mut rule_matches = Vec::new();
-    rule_matches.extend(graph::collect_rule_matches(&cfg.graph, &file_paths));
-    rule_matches.extend(size::collect_rule_matches(&cfg.size, &file_paths));
-    rule_matches.extend(pattern::collect_rule_matches(&cfg.pattern, &file_paths));
-    rule_matches.extend(structure::collect_rule_matches(&cfg.structure, &file_paths));
-    rule_matches.extend(docs::collect_rule_matches(&cfg.docs, &file_paths));
-    rule_matches.extend(co_change::collect_rule_matches(&cfg.co_change, &file_paths));
-    rule_matches.extend(openapi::collect_rule_matches(&cfg.openapi, &file_paths));
-    rule_matches.extend(sql::collect_rule_matches(&cfg.sql, &file_paths));
-    rule_matches.extend(collect_primitive_entry_matches(&cfg, &file_paths));
-
-    let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(&files, &parsed_map);
-    let (unresolved, all_edges, source_files, go_main_files, entrypoint_files) =
-        collect_parsed_radar_data(&files, &parsed_files);
-    let rust_mod_targets = lang::rust::collect_declared_mod_files(&files, &parsed_files);
-    let stale_ignores =
-        collect_stale_ignores(repo_root, &cfg, &files, &parsed_map, &all_edges, &ignores);
-    let mut stale_overrides = size::collect_stale_overrides(&cfg.size, &files, &parsed_map);
-    stale_overrides.extend(structure::collect_stale_overrides(&cfg.structure, &files));
-
-    let excluder = fs::PathExcluder::new(&cfg.exclude)?;
-    let mut git_history =
-        git::load_git_history(repo_root, cfg.radar.window_days, cfg.radar.max_commits);
-    for commit in &mut git_history.commits {
-        commit.files.retain(|(path, _, _)| {
-            !excluder.is_excluded(path) && (!args.exclude_tests || !is_test_path(path))
-        });
-    }
-
-    let input = RadarInput {
-        file_lines,
-        rule_matches,
-        ignores,
-        unresolved_imports: unresolved,
-        git_history,
-        source_files,
-        import_edges: all_edges,
-        rust_mod_targets,
-        go_main_files,
-        entrypoint_files,
-        stale_ignores,
-        stale_overrides,
-    };
-
-    // Report mode is strictly read-only: never invokes engine::plugin and always exits 0 when config is valid
-    let report = radar::run_radar(&cfg.radar, &cfg.graph, &input);
-    let rendered = output::render_radar(&report, args.format, args.verbose);
-    Ok((rendered, 0))
-}
-
-type ParsedRadarData = (
-    Vec<UnresolvedImport>,
-    Vec<ImportEdge>,
-    Vec<SourceFileMeta>,
-    BTreeSet<String>,
-    BTreeSet<String>,
-);
-
-fn collect_parsed_radar_data(
-    files: &[crate::model::FileSnapshot],
-    parsed_files: &[ParsedFile],
-) -> ParsedRadarData {
-    let mut unresolved = Vec::new();
-    let mut all_edges = Vec::new();
-    let mut source_files = Vec::new();
-    let mut go_main_files = BTreeSet::new();
-    let mut entrypoint_files = BTreeSet::new();
-    let content_map: HashMap<&str, (&str, usize)> = files
-        .iter()
-        .map(|f| (f.rel_path.as_str(), (f.content.as_str(), f.line_count)))
-        .collect();
-    for pf in parsed_files {
-        unresolved.extend(pf.unresolved_imports.iter().cloned());
-        all_edges.extend(pf.imports.iter().cloned());
-        if let Some(&(src, loc)) = content_map.get(pf.rel_path.as_str()) {
-            source_files.push(SourceFileMeta {
-                file: pf.rel_path.clone(),
-                loc,
-                language: pf.language.canonical_family().to_string(),
-            });
-            let norm = normalize_rel_path(&pf.rel_path);
-            let root = pf.tree.root_node();
-            match pf.language {
-                Language::Go if lang::go::is_package_main(root, src) => {
-                    go_main_files.insert(norm);
-                }
-                Language::Java if lang::java::has_main_method(root, src) => {
-                    entrypoint_files.insert(norm);
-                }
-                Language::Kotlin if pf.functions.iter().any(|f| f.name == "main") => {
-                    entrypoint_files.insert(norm);
-                }
-                Language::Scala
-                    if pf.functions.iter().any(|f| f.name == "main")
-                        || lang::jvm::scala::extends_app(src) =>
-                {
-                    entrypoint_files.insert(norm);
-                }
-                Language::Swift if lang::swift::has_main_attribute(src) => {
-                    entrypoint_files.insert(norm);
-                }
-                Language::CSharp if lang::csharp::has_entrypoint(root, src) => {
-                    entrypoint_files.insert(norm);
-                }
-                Language::C | Language::Cpp
-                    if pf.functions.iter().any(|f| f.name == "main") =>
-                {
-                    entrypoint_files.insert(norm);
-                }
-                _ => {}
-            }
-        }
-    }
-    (unresolved, all_edges, source_files, go_main_files, entrypoint_files)
-}
-
-fn is_active_non_report_ignore(cfg: &EffectiveConfig, rule_id: &str) -> bool {
-    if let Some(pid) = rule_id.strip_prefix("plugin/") {
-        return cfg.plugins.iter().any(|p| p.id == pid);
-    }
-    if let Some(cid) = rule_id.strip_prefix("co-change/") {
-        return cfg
-            .co_change
-            .iter()
-            .any(|r| r.id == cid || r.id == rule_id);
-    }
-    rule_id == "*" && (!cfg.plugins.is_empty() || !cfg.co_change.is_empty())
-}
-
-fn collect_stale_ignores(
-    repo_root: &Path,
-    cfg: &EffectiveConfig,
-    files: &[crate::model::FileSnapshot],
-    parsed_map: &HashMap<&str, &ParsedFile>,
-    all_edges: &[ImportEdge],
-    ignores: &[IgnoreDirective],
-) -> Vec<StaleIgnoreEntry> {
-    if ignores.is_empty() {
-        return Vec::new();
-    }
-    let mut raw_diags = Vec::new();
-    if let Ok(d) = graph::run_graph(&cfg.graph, all_edges, None) {
-        raw_diags.extend(d);
-    }
-    if let Ok(d) = size::run_size(&cfg.size, files, parsed_map, None) {
-        raw_diags.extend(d);
-    }
-    if let Ok(out) = pattern::run_pattern(&cfg.pattern, files, parsed_map, None) {
-        raw_diags.extend(out.diagnostics);
-    }
-    if let Ok(d) = structure::run_structure(repo_root, &cfg.structure, files) {
-        raw_diags.extend(d);
-    }
-    if let Ok(d) = docs::run_docs(repo_root, &cfg.docs, files) {
-        raw_diags.extend(d);
-    }
-    if let Ok(d) = openapi::run_openapi(&cfg.openapi, files) {
-        raw_diags.extend(d);
-    }
-    let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
-    if let Ok(d) = sql::run_sql(&cfg.sql, files, None, config_file) {
-        raw_diags.extend(d);
-    }
-    raw_diags.extend(check_primitive_entries(cfg, files));
-
-    let mut stale = Vec::new();
-    for ig in ignores {
-        if cfg.disabled.contains(&ig.rule_id) {
-            stale.push(StaleIgnoreEntry {
-                file: ig.file.clone(),
-                line: ig.comment_line,
-                rule_id: ig.rule_id.clone(),
-                reason: "target rule is disabled".to_string(),
-            });
-            continue;
-        }
-        if is_active_non_report_ignore(cfg, &ig.rule_id) {
-            continue;
-        }
-        let matched = raw_diags
-            .iter()
-            .any(|d| !is_unsuppressible(d) && !cfg.disabled.contains(&d.rule_id) && ignore_matches_diag(ig, d));
-        if !matched {
-            stale.push(StaleIgnoreEntry {
-                file: ig.file.clone(),
-                line: ig.comment_line,
-                rule_id: ig.rule_id.clone(),
-                reason: "no matching diagnostic".to_string(),
-            });
-        }
-    }
-    stale
+    })
 }
 
 fn resolve_plugin_scope_key(repo_root: &Path) -> Option<String> {

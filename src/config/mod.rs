@@ -1,10 +1,17 @@
+mod extends;
+mod governance;
 mod init;
 mod loader;
+mod lock_check;
 mod openapi;
 mod sql;
 mod types;
 mod validate;
 
+pub use governance::{
+    is_rule_locked, validate_rel_config_path, BaselineConfig, EmptyRuleAction, ExtendsDetailed,
+    ExtendsEntry, GovernanceConfig, LockedConfig,
+};
 pub use init::{format_init_summary, render_init_template, render_smart_init};
 pub use loader::{
     default_config, load_config, parse_config_str, resolve_confined_file, resolve_confined_rel_path,

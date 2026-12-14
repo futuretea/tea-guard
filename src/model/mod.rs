@@ -1,5 +1,10 @@
+mod fingerprint;
 mod lang;
 
+pub use fingerprint::{
+    assign_fingerprints, assign_fingerprints_with_diff_priority, compute_fingerprint,
+    is_valid_fingerprint, normalize_snippet_anchor,
+};
 pub use lang::{is_test_path, Language};
 
 use serde::{Deserialize, Serialize};
@@ -99,6 +104,10 @@ pub struct Diagnostic {
     pub why: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+    #[serde(skip)]
+    pub fingerprint_key: Option<String>,
     #[serde(skip)]
     pub suppressible: bool,
 }
@@ -121,6 +130,8 @@ impl Diagnostic {
             message: message.into(),
             why: None,
             hint: None,
+            fingerprint: String::new(),
+            fingerprint_key: None,
             suppressible: true,
         }
     }
@@ -132,6 +143,11 @@ impl Diagnostic {
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn with_fingerprint_key(mut self, key: impl Into<String>) -> Self {
+        self.fingerprint_key = Some(key.into());
         self
     }
 
@@ -464,6 +480,10 @@ pub struct RadarReport {
     pub primitive_bypasses: Vec<PrimitiveBypassEntry>,
 }
 
+fn is_zero(v: &usize) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckReport {
     pub schema_version: u32,
@@ -473,7 +493,11 @@ pub struct CheckReport {
     pub scanned_files: usize,
     pub diagnostics: Vec<Diagnostic>,
     pub suppressed_count: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub baseline_suppressed_count: usize,
     pub unresolved_import_count: usize,
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_digest: Option<String>,
     pub exit_code: i32,
 }

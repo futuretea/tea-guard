@@ -81,6 +81,9 @@ fn build_sarif_result(d: &Diagnostic, rule_index: usize) -> Value {
         "level": sarif_level(d.severity),
         "message": { "text": format_diag_body(d) }
     });
+    if !d.fingerprint.is_empty() {
+        result["partialFingerprints"] = json!({ "teaGuard/v1": d.fingerprint });
+    }
     if !d.file.is_empty() {
         let mut phys = json!({
             "artifactLocation": {

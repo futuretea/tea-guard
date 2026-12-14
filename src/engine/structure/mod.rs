@@ -490,6 +490,7 @@ fn check_dir_name_and_depth(
                     1,
                     format!("Directory '{dir}' has depth {depth} (limit {limit})"),
                 )
+                .with_fingerprint_key("dir")
                 .with_hint("Flatten deeply nested directories to keep navigation predictable."),
             );
         }
@@ -524,6 +525,7 @@ fn check_dir_caps(
                     1,
                     format!("Directory '{dir}' has {file_count} files (limit {limit})"),
                 )
+                .with_fingerprint_key("dir")
                 .with_hint("Split this directory into cohesive domain subpackages."),
             );
         }
@@ -539,6 +541,7 @@ fn check_dir_caps(
                     1,
                     format!("Directory '{dir}' has {subdir_count} subdirectories (limit {limit})"),
                 )
+                .with_fingerprint_key("dir")
                 .with_hint("Group related subdirectories under cohesive parent modules."),
             );
         }

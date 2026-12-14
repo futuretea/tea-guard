@@ -84,7 +84,7 @@ pub fn run_size(
         if let Some(msg) = ratchet_violation(
             "File", "lines", base_lines, file.line_count, limits.max_file_lines, limits.legacy_growth_limit,
         ) {
-            diags.push(MetricKind::FileLines.diag(&rel, 1, msg));
+            diags.push(MetricKind::FileLines.diag(&rel, 1, msg).with_fingerprint_key("file"));
         }
         let parsed = parsed_map.get(rel.as_str()).or_else(|| parsed_map.get(file.rel_path.as_str())).copied();
         if let Some(pf) = parsed {
@@ -317,10 +317,21 @@ fn check_functions(
     baseline: Option<&DiffBaseline>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let touched: Vec<&FunctionMetric> = parsed
+    let mut name_occ: HashMap<&str, usize> = HashMap::new();
+    let touched: Vec<(&FunctionMetric, usize)> = parsed
         .functions
         .iter()
-        .filter(|f| baseline.is_none_or(|b| b.overlaps_range(rel, f.start_line, f.end_line)))
+        .filter_map(|f| {
+            let occ = {
+                let c = name_occ.entry(f.name.as_str()).or_insert(0);
+                let cur = *c;
+                *c += 1;
+                cur
+            };
+            baseline
+                .is_none_or(|b| b.overlaps_range(rel, f.start_line, f.end_line))
+                .then_some((f, occ))
+        })
         .collect();
     if touched.is_empty() {
         return;
@@ -337,20 +348,33 @@ fn check_functions(
         base_by_name.entry(bf.name.as_str()).or_default().push(bf);
     }
 
-    for func in touched {
+    for (func, occ) in touched {
         let base_fn = base_by_name
             .get(func.name.as_str())
             .and_then(|cs| cs.iter().copied().min_by_key(|bf| bf.start_line.abs_diff(func.start_line)));
         let subject = format!("Function '{}'", func.name);
+        let fp_key = if occ == 0 {
+            format!("fn:{}", func.name)
+        } else {
+            format!("fn:{}#{occ}", func.name)
+        };
         if let Some(msg) = ratchet_violation(
             &subject, "lines", base_fn.map(|b| b.line_count), func.line_count, limits.max_func_lines, limits.legacy_func_growth_limit,
         ) {
-            diags.push(MetricKind::FuncLines.diag(rel, func.start_line, msg));
+            diags.push(
+                MetricKind::FuncLines
+                    .diag(rel, func.start_line, msg)
+                    .with_fingerprint_key(fp_key.clone()),
+            );
         }
         if let Some(msg) = ratchet_violation(
             &subject, "cyclomatic complexity", base_fn.map(|b| b.cyclomatic), func.cyclomatic, limits.max_cyclomatic, 0,
         ) {
-            diags.push(MetricKind::FuncCyclomatic.diag(rel, func.start_line, msg));
+            diags.push(
+                MetricKind::FuncCyclomatic
+                    .diag(rel, func.start_line, msg)
+                    .with_fingerprint_key(fp_key),
+            );
         }
     }
 }

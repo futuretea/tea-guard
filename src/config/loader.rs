@@ -1,9 +1,16 @@
-use super::openapi::{validate_openapi, OpenApiConfig};
+use super::extends::load_config_chain;
+use super::governance::{
+    resolve_baseline, resolve_governance, validate_baseline, validate_extends, validate_governance,
+    validate_locked, BaselineConfig, ExtendsEntry, GovernanceConfig, LockedConfig,
+    RawBaselineConfig, RawGovernanceConfig,
+};
+use super::lock_check::{check_disable_against_locked, expand_locked_primitives};
+use super::openapi::{resolve_openapi, OpenApiConfig, RawOpenApiConfig};
 use super::sql::{resolve_sql, RawSqlConfig, SqlConfig};
 use super::types::{
-    default_true, CoChangeRule, CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule,
-    GraphConfig, LanguagesConfig, NoCyclesRule, PatternConfig, PatternRule, PluginConfig,
-    PrimitiveRule, RadarConfig, SizeConfig, SizeOverride, StructureConfig, DEFAULT_PRESETS,
+    CoChangeRule, CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule, GraphConfig,
+    LanguagesConfig, NoCyclesRule, PatternConfig, PatternRule, PluginConfig, PrimitiveRule,
+    RadarConfig, SizeConfig, SizeOverride, StructureConfig, DEFAULT_PRESETS,
 };
 use super::validate::{
     validate_co_change, validate_docs, validate_globs, validate_graph, validate_pattern_rules,
@@ -19,52 +26,60 @@ const CONFIG_CANDIDATES: &[&str] = &["tea-guard.yaml", ".tea-guard.yaml"];
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawSizeConfig {
-    enabled: Option<bool>,
-    max_file_lines: Option<usize>,
-    max_func_lines: Option<usize>,
-    max_cyclomatic: Option<usize>,
-    legacy_growth_limit: Option<usize>,
-    legacy_func_growth_limit: Option<usize>,
-    exclude_tests: Option<bool>,
-    exclude: Option<Vec<String>>,
-    overrides: Option<Vec<SizeOverride>>,
+pub(super) struct RawSizeConfig {
+    pub(super) enabled: Option<bool>,
+    pub(super) max_file_lines: Option<usize>,
+    pub(super) max_func_lines: Option<usize>,
+    pub(super) max_cyclomatic: Option<usize>,
+    pub(super) legacy_growth_limit: Option<usize>,
+    pub(super) legacy_func_growth_limit: Option<usize>,
+    pub(super) exclude_tests: Option<bool>,
+    pub(super) exclude: Option<Vec<String>>,
+    pub(super) overrides: Option<Vec<SizeOverride>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawConfig {
-    version: Option<u32>,
-    #[serde(default = "default_true")]
-    extends_defaults: bool,
+pub(super) struct RawConfig {
+    pub(super) version: Option<u32>,
     #[serde(default)]
-    disable: Vec<String>,
+    pub(super) extends: Vec<ExtendsEntry>,
     #[serde(default)]
-    exclude: Vec<String>,
+    pub(super) extends_defaults: Option<bool>,
     #[serde(default)]
-    languages: LanguagesConfig,
+    pub(super) disable: Vec<String>,
     #[serde(default)]
-    plugins: Vec<PluginConfig>,
+    pub(super) exclude: Vec<String>,
     #[serde(default)]
-    primitives: Vec<PrimitiveRule>,
+    pub(super) languages: Option<LanguagesConfig>,
     #[serde(default)]
-    graph: GraphConfig,
+    pub(super) plugins: Vec<PluginConfig>,
     #[serde(default)]
-    size: Option<RawSizeConfig>,
+    pub(super) primitives: Vec<PrimitiveRule>,
     #[serde(default)]
-    pattern: PatternConfig,
+    pub(super) graph: GraphConfig,
     #[serde(default)]
-    structure: StructureConfig,
+    pub(super) size: Option<RawSizeConfig>,
     #[serde(default)]
-    docs: DocsConfig,
+    pub(super) pattern: PatternConfig,
     #[serde(default)]
-    co_change: Vec<CoChangeRule>,
+    pub(super) structure: Option<StructureConfig>,
     #[serde(default)]
-    openapi: OpenApiConfig,
+    pub(super) docs: Option<DocsConfig>,
     #[serde(default)]
-    sql: RawSqlConfig,
+    pub(super) co_change: Vec<CoChangeRule>,
     #[serde(default)]
-    radar: RadarConfig,
+    pub(super) openapi: Option<RawOpenApiConfig>,
+    #[serde(default)]
+    pub(super) sql: Option<RawSqlConfig>,
+    #[serde(default)]
+    pub(super) radar: Option<RadarConfig>,
+    #[serde(default)]
+    pub(super) baseline: Option<RawBaselineConfig>,
+    #[serde(default)]
+    pub(super) governance: Option<RawGovernanceConfig>,
+    #[serde(default)]
+    pub(super) locked: LockedConfig,
 }
 
 fn default_no_cycles_rule() -> NoCyclesRule {
@@ -103,21 +118,42 @@ pub fn default_config() -> EffectiveConfig {
         openapi: OpenApiConfig::default(),
         sql: SqlConfig::default(),
         radar: RadarConfig::default(),
+        baseline: BaselineConfig::default(),
+        governance: GovernanceConfig::default(),
+        locked: LockedConfig::default(),
+        config_digest: None,
     }
+}
+
+pub(super) fn parse_raw_yaml(
+    yaml: &str,
+    config_path: Option<&str>,
+) -> Result<RawConfig, AppError> {
+    serde_saphyr::from_str(yaml).map_err(|err| {
+        let loc = config_path
+            .map(|p| format!(" in '{p}'"))
+            .unwrap_or_default();
+        AppError::Config(format!("failed to parse YAML{loc}: {err}"))
+    })
 }
 
 pub fn parse_config_str(
     yaml: &str,
     config_path: Option<String>,
 ) -> Result<EffectiveConfig, AppError> {
-    let raw: RawConfig = serde_saphyr::from_str(yaml).map_err(|err| {
-        let loc = config_path
-            .as_deref()
-            .map(|p| format!(" in '{p}'"))
-            .unwrap_or_default();
-        AppError::Config(format!("failed to parse YAML{loc}: {err}"))
-    })?;
+    let raw = parse_raw_yaml(yaml, config_path.as_deref())?;
+    if !raw.extends.is_empty() {
+        return Err(AppError::Config(
+            "`extends` requires loading config from a repository on disk".to_string(),
+        ));
+    }
+    resolve_raw_config(raw, config_path)
+}
 
+pub(super) fn resolve_raw_config(
+    raw: RawConfig,
+    config_path: Option<String>,
+) -> Result<EffectiveConfig, AppError> {
     let version = match raw.version {
         Some(1) => 1,
         Some(other) => {
@@ -132,55 +168,73 @@ pub fn parse_config_str(
         }
     };
 
-    let disabled: BTreeSet<String> = raw.disable.into_iter().collect();
-    let size = merge_size(raw.size, raw.extends_defaults, &disabled);
-    let presets = merge_presets(&raw.pattern.presets, raw.extends_defaults, &disabled)?;
+    validate_extends(&raw.extends)?;
+    let mut locked = raw.locked;
+    validate_locked(&locked)?;
+    let mut primitives = raw.primitives;
+    validate_primitives(&mut primitives)?;
+    expand_locked_primitives(&mut locked, &primitives);
 
-    // Validate graph before applying disable so invalid user globs are still caught.
+    let extends_defaults = raw.extends_defaults.unwrap_or(true);
+    let disabled: BTreeSet<String> = raw.disable.into_iter().collect();
+    check_disable_against_locked(&disabled, &locked)?;
+
+    let size = merge_size(raw.size, extends_defaults, &disabled);
+    let presets = merge_presets(&raw.pattern.presets, extends_defaults, &disabled)?;
     validate_graph(&raw.graph)?;
     let mut graph = raw.graph;
-    merge_no_cycles(&mut graph, raw.extends_defaults, &disabled);
+    merge_no_cycles(&mut graph, extends_defaults, &disabled);
 
     let mut pattern = PatternConfig {
         presets,
         rules: raw.pattern.rules,
     };
-
-    let mut primitives = raw.primitives;
-    validate_primitives(&mut primitives)?;
     expand_primitives(&primitives, &mut graph, &mut pattern)?;
 
-    validate_globs("exclude", &raw.exclude)?;
-    validate_size(&size)?;
-    validate_pattern_rules(&mut pattern.rules)?;
-    validate_structure(&raw.structure)?;
-    validate_docs(&raw.docs)?;
-    validate_co_change(&raw.co_change)?;
-    validate_openapi(&raw.openapi)?;
-    let sql = resolve_sql(raw.sql)?;
-    validate_radar(&raw.radar)?;
-    validate_plugins(&raw.plugins)?;
-
-    Ok(EffectiveConfig {
+    let openapi = resolve_openapi(raw.openapi.unwrap_or_default())?;
+    let sql = resolve_sql(raw.sql.unwrap_or_default())?;
+    let baseline = resolve_baseline(raw.baseline.unwrap_or_default());
+    let governance = resolve_governance(raw.governance.unwrap_or_default());
+    let mut effective = EffectiveConfig {
         version,
         config_path,
         used_defaults: false,
-        extends_defaults: raw.extends_defaults,
+        extends_defaults,
         disabled,
         exclude: raw.exclude,
-        languages: raw.languages,
+        languages: raw.languages.unwrap_or_default(),
         plugins: raw.plugins,
         primitives,
         graph,
         size,
         pattern,
-        structure: raw.structure,
-        docs: raw.docs,
+        structure: raw.structure.unwrap_or_default(),
+        docs: raw.docs.unwrap_or_default(),
         co_change: raw.co_change,
-        openapi: raw.openapi,
+        openapi,
         sql,
-        radar: raw.radar,
-    })
+        radar: raw.radar.unwrap_or_default(),
+        baseline,
+        governance,
+        locked,
+        config_digest: None,
+    };
+    validate_effective_sections(&mut effective)?;
+    Ok(effective)
+}
+
+fn validate_effective_sections(cfg: &mut EffectiveConfig) -> Result<(), AppError> {
+    validate_globs("exclude", &cfg.exclude)?;
+    validate_size(&cfg.size)?;
+    validate_pattern_rules(&mut cfg.pattern.rules)?;
+    validate_structure(&cfg.structure)?;
+    validate_docs(&cfg.docs)?;
+    validate_co_change(&cfg.co_change)?;
+    validate_radar(&cfg.radar)?;
+    validate_baseline(&cfg.baseline)?;
+    validate_governance(&cfg.governance)?;
+    validate_plugins(&cfg.plugins)?;
+    Ok(())
 }
 
 /// Resolve a repository-internal file path and verify its canonical target stays inside `repo_root`.
@@ -255,14 +309,8 @@ pub fn load_config(
         } else {
             repo_root.join(path)
         };
-        let content = std::fs::read_to_string(&resolved).map_err(|err| {
-            AppError::Config(format!(
-                "failed to read config '{}': {err}",
-                resolved.display()
-            ))
-        })?;
         let display_path = config_display_path(repo_root, path, &resolved);
-        return parse_config_str(&content, Some(display_path));
+        return load_config_chain(repo_root, &resolved, display_path);
     }
 
     for candidate_name in CONFIG_CANDIDATES {
@@ -270,13 +318,7 @@ pub fn load_config(
         let Some(confined) = resolve_confined_file(repo_root, &candidate, candidate_name)? else {
             continue;
         };
-        let content = std::fs::read_to_string(&confined).map_err(|err| {
-            AppError::Config(format!(
-                "failed to read config '{}': {err}",
-                candidate.display()
-            ))
-        })?;
-        return parse_config_str(&content, Some((*candidate_name).to_string()));
+        return load_config_chain(repo_root, &confined, (*candidate_name).to_string());
     }
 
     Ok(default_config())

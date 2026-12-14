@@ -48,6 +48,9 @@ fn render_check_agent(
         if let Some(ref hint) = d.hint {
             let _ = writeln!(out, "  hint: {hint}");
         }
+        if verbose && !d.fingerprint.is_empty() {
+            let _ = writeln!(out, "  fingerprint: {}", d.fingerprint);
+        }
     }
     if verbose && !unresolved.is_empty() {
         for u in unresolved {
@@ -111,6 +114,9 @@ fn render_check_human(
             }
             if let Some(ref hint) = d.hint {
                 let _ = writeln!(out, "  hint: {hint}");
+            }
+            if verbose && !d.fingerprint.is_empty() {
+                let _ = writeln!(out, "  fingerprint: {}", d.fingerprint);
             }
         }
         let errors = report

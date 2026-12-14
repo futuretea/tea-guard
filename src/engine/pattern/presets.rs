@@ -1,6 +1,9 @@
 use super::{node_line_span, span_allowed};
 use crate::lang::ParsedFile;
-use crate::model::{Diagnostic, DiffBaseline, EngineKind, FileSnapshot, Language, Severity};
+use crate::model::{
+    normalize_snippet_anchor, Diagnostic, DiffBaseline, EngineKind, FileSnapshot, Language,
+    Severity,
+};
 use tree_sitter::Node;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -30,20 +33,23 @@ impl Presets {
 }
 
 fn emit_preset_span(
-    out: &mut Vec<Diagnostic>,
+    out: &mut Vec<(Diagnostic, bool)>,
     baseline: Option<&DiffBaseline>,
     rel_path: &str,
     diag_line: usize,
     span: (usize, usize),
+    snippet: &str,
     spec: (&str, &str, &str),
 ) {
     let (rule, msg, hint) = spec;
-    if span_allowed(baseline, rel_path, span.0, span.1) {
-        out.push(
-            Diagnostic::new(rule, EngineKind::Pattern, Severity::Error, rel_path, diag_line, msg)
-                .with_hint(hint),
-        );
+    let in_diff = span_allowed(baseline, rel_path, span.0, span.1);
+    let mut diag = Diagnostic::new(rule, EngineKind::Pattern, Severity::Error, rel_path, diag_line, msg)
+        .with_hint(hint);
+    let anchor = normalize_snippet_anchor(snippet);
+    if !anchor.is_empty() {
+        diag = diag.with_fingerprint_key(anchor);
     }
+    out.push((diag, in_diff));
 }
 
 pub(super) fn run_presets(
@@ -51,7 +57,7 @@ pub(super) fn run_presets(
     file: &FileSnapshot,
     parsed: &ParsedFile,
     baseline: Option<&DiffBaseline>,
-    out: &mut Vec<Diagnostic>,
+    out: &mut Vec<(Diagnostic, bool)>,
 ) {
     let is_js = matches!(
         parsed.language,
@@ -101,7 +107,7 @@ fn check_non_js_catch_preset(
     src: &str,
     rel_path: &str,
     baseline: Option<&DiffBaseline>,
-    out: &mut Vec<Diagnostic>,
+    out: &mut Vec<(Diagnostic, bool)>,
 ) {
     let msg = match lang {
         Language::Python if is_empty_py_except(node, src) => {
@@ -139,6 +145,7 @@ fn check_non_js_catch_preset(
         rel_path,
         span.0,
         span,
+        node_str(node, src),
         ("pattern/no-empty-catch", msg, "Handle, rethrow, or log the caught error"),
     );
 }
@@ -149,7 +156,7 @@ fn check_js_presets(
     src: &str,
     rel_path: &str,
     baseline: Option<&DiffBaseline>,
-    out: &mut Vec<Diagnostic>,
+    out: &mut Vec<(Diagnostic, bool)>,
 ) {
     match node.kind() {
         "call_expression" => {
@@ -162,6 +169,7 @@ fn check_js_presets(
                         rel_path,
                         line,
                         span,
+                        node_str(node, src),
                         (
                             "pattern/no-bare-to-throw",
                             "Bare .toThrow() without expected error matcher",
@@ -177,6 +185,7 @@ fn check_js_presets(
                     rel_path,
                     span.0,
                     span,
+                    node_str(node, src),
                     (
                         "pattern/no-only-tests",
                         "Focused test (.only) must not be committed",
@@ -193,6 +202,7 @@ fn check_js_presets(
                 rel_path,
                 span.0,
                 span,
+                node_str(node, src),
                 (
                     "pattern/no-empty-catch",
                     "Empty catch block silently swallows errors",
