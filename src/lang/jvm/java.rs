@@ -1,4 +1,4 @@
-use super::{make_jvm_edge, JvmResolverConfig};
+use super::{emit_inline_fqn, make_jvm_edge, resolve_wildcard_target, JvmResolverConfig};
 use crate::lang::syntax::{
     count_cyclomatic, extract_comments, find_child_by_kind, has_direct_token, node_text,
     parent_dir, parse_tree, ParsedFile,
@@ -114,12 +114,38 @@ fn extract_imports(
     let own_dir = parent_dir(&from).to_string();
     let mut edges = Vec::new();
     let mut unresolved = Vec::new();
+    let mut seen_fqn = HashSet::new();
     let mut stack = vec![root];
 
     while let Some(node) = stack.pop() {
-        if node.kind() == "import_declaration" {
-            handle_import_decl(node, src, &from, &own_dir, jvm, scanned, &mut edges, &mut unresolved);
-            continue;
+        match node.kind() {
+            "import_declaration" => {
+                handle_import_decl(node, src, &from, &own_dir, jvm, scanned, &mut edges, &mut unresolved);
+                continue;
+            }
+            "marker_annotation" | "annotation" => {
+                if let Some(name_node) = node.child_by_field_name("name") {
+                    if name_node.kind() == "scoped_identifier" {
+                        let fqn: String = node_text(name_node, src)
+                            .chars()
+                            .filter(|c| !c.is_whitespace())
+                            .collect();
+                        let line = name_node.start_position().row + 1;
+                        emit_inline_fqn(&fqn, line, &from, jvm, scanned, &mut edges, &mut seen_fqn);
+                    }
+                }
+            }
+            "scoped_type_identifier"
+                if node.parent().is_none_or(|p| p.kind() != "scoped_type_identifier") =>
+            {
+                let fqn: String = node_text(node, src)
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                let line = node.start_position().row + 1;
+                emit_inline_fqn(&fqn, line, &from, jvm, scanned, &mut edges, &mut seen_fqn);
+            }
+            _ => {}
         }
         for idx in (0..node.child_count()).rev() {
             if let Some(child) = node.child(idx) {
@@ -165,16 +191,7 @@ fn handle_import_decl(
             specifier: raw_spec.clone(),
             reason: "java wildcard import".to_string(),
         });
-        let internal = if is_static {
-            jvm.probe_symbol(from, &name, scanned)
-                .filter(|p| p != from)
-                .map(ImportTarget::InternalFile)
-        } else {
-            jvm.probe_package_dir(from, &name)
-                .filter(|dir| dir != own_dir)
-                .map(ImportTarget::InternalPackage)
-        };
-        if let Some(target) = internal {
+        if let Some(target) = resolve_wildcard_target(jvm, from, own_dir, &name, is_static, scanned) {
             edges.push(make_jvm_edge(from, target, raw_spec, line, Vec::new()));
         }
         return;

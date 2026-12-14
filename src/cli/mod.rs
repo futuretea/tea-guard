@@ -53,9 +53,14 @@ pub struct CheckArgs {
     #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
     pub format: OutputFormat,
 
-    /// Explicitly trust and execute configured external plugins for this run
+    /// Explicitly trust and execute all configured external plugins unconditionally (avoid on untrusted PR CI)
     #[arg(long)]
     pub trust_plugins: bool,
+
+    /// Explicitly trust specific external plugin(s) by content fingerprint (`<id>=<sha256>`).
+    /// Repeatable; can also be supplied via `TEA_GUARD_TRUSTED_PLUGINS` (comma or newline separated).
+    #[arg(long = "trust-plugin", value_name = "ID=SHA256")]
+    pub trust_plugin: Vec<String>,
 
     /// Include unresolved import blind spots in output
     #[arg(long)]

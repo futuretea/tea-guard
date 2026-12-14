@@ -1,4 +1,4 @@
-use super::{make_jvm_edge, JvmResolverConfig};
+use super::{emit_inline_fqn, make_jvm_edge, resolve_wildcard_target, JvmResolverConfig};
 use crate::lang::syntax::{
     count_cyclomatic, extract_comments, find_child_by_kind, has_direct_token, node_text,
     parent_dir, parse_tree, ParsedFile,
@@ -95,12 +95,20 @@ fn extract_imports(
     let own_dir = parent_dir(&from).to_string();
     let mut edges = Vec::new();
     let mut unresolved = Vec::new();
+    let mut seen_fqn = HashSet::new();
     let mut stack = vec![root];
 
     while let Some(node) = stack.pop() {
         if node.is_named() && node.kind() == "import" {
             handle_kotlin_import(node, src, &from, &own_dir, jvm, scanned, &mut edges, &mut unresolved);
             continue;
+        }
+        if node.kind() == "user_type" {
+            let fqn = collect_kotlin_user_type_fqn(node, src);
+            if !fqn.is_empty() {
+                let line = node.start_position().row + 1;
+                emit_inline_fqn(&fqn, line, &from, jvm, scanned, &mut edges, &mut seen_fqn);
+            }
         }
         for idx in (0..node.child_count()).rev() {
             if let Some(child) = node.child(idx) {
@@ -109,6 +117,26 @@ fn extract_imports(
         }
     }
     (edges, unresolved)
+}
+
+fn collect_kotlin_user_type_fqn(node: Node<'_>, src: &str) -> String {
+    let mut segs = Vec::new();
+    for idx in 0..node.named_child_count() {
+        let Some(child) = node.named_child(idx) else {
+            continue;
+        };
+        if matches!(child.kind(), "simple_user_type" | "type_identifier" | "identifier") {
+            let seg = find_child_by_kind(child, "identifier")
+                .or_else(|| find_child_by_kind(child, "type_identifier"))
+                .map(|n| node_text(n, src))
+                .unwrap_or_else(|| node_text(child, src))
+                .trim();
+            if !seg.is_empty() {
+                segs.push(seg);
+            }
+        }
+    }
+    segs.join(".")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -146,16 +174,7 @@ fn handle_kotlin_import(
             specifier: raw_spec.clone(),
             reason: "kotlin wildcard import".to_string(),
         });
-        let internal = jvm
-            .probe_package_dir(from, &name)
-            .filter(|dir| dir != own_dir)
-            .map(ImportTarget::InternalPackage)
-            .or_else(|| {
-                jvm.probe_symbol(from, &name, scanned)
-                    .filter(|p| p != from)
-                    .map(ImportTarget::InternalFile)
-            });
-        if let Some(target) = internal {
+        if let Some(target) = resolve_wildcard_target(jvm, from, own_dir, &name, false, scanned) {
             edges.push(make_jvm_edge(from, target, raw_spec, line, Vec::new()));
         }
         return;

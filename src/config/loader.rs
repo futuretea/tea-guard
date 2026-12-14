@@ -396,21 +396,32 @@ fn expand_primitives(
                     prim.name, prim.entry
                 )
             });
-            pattern.rules.push(PatternRule {
-                id: prim.name.clone(),
-                paths: prim.scope.clone(),
-                exclude: excluded,
-                regex: prim.forbid_pattern.clone(),
-                query: prim.forbid_query.clone(),
-                language: prim.language.clone(),
-                severity: prim.severity,
-                message,
-                why: prim.why.clone(),
-                hint: Some(hint),
-            });
+            pattern.rules.push(build_primitive_pattern_rule(prim, excluded, message, hint));
         }
     }
     Ok(())
+}
+
+fn build_primitive_pattern_rule(
+    prim: &PrimitiveRule,
+    exclude: Vec<String>,
+    message: String,
+    hint: String,
+) -> PatternRule {
+    PatternRule {
+        id: prim.name.clone(),
+        paths: prim.scope.clone(),
+        exclude,
+        regex: prim.forbid_pattern.clone(),
+        mask_comments_and_strings: false,
+        multiline: false,
+        query: prim.forbid_query.clone(),
+        language: prim.language.clone(),
+        severity: prim.severity,
+        message,
+        why: prim.why.clone(),
+        hint: Some(hint),
+    }
 }
 
 fn merge_no_cycles(

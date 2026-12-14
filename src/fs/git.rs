@@ -24,6 +24,69 @@ pub fn has_commits(repo_root: &Path) -> bool {
     matches!(out, Ok(o) if o.status.success())
 }
 
+fn git_rev_parse_clean(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+fn canonicalize_relative(base: &Path, raw: &str) -> Option<std::path::PathBuf> {
+    let cand = Path::new(raw);
+    let joined = if cand.is_absolute() {
+        cand.to_path_buf()
+    } else {
+        base.join(cand)
+    };
+    std::fs::canonicalize(joined).ok()
+}
+
+/// Resolve the canonical shared Git common directory when `repo_root` is a verified Git worktree root.
+/// Rejects `.git` symlinks and forged `.git` files by verifying bidirectional worktree registration.
+pub fn resolve_git_common_dir(repo_root: &Path) -> Option<std::path::PathBuf> {
+    let canon_root = std::fs::canonicalize(repo_root).ok()?;
+    let dot_git = canon_root.join(".git");
+    let dot_git_meta = std::fs::symlink_metadata(&dot_git).ok()?;
+    if dot_git_meta.file_type().is_symlink() {
+        return None;
+    }
+
+    let top = git_rev_parse_clean(&canon_root, &["rev-parse", "--show-toplevel"])?;
+    if std::fs::canonicalize(&top).ok()? != canon_root {
+        return None;
+    }
+    let common_raw = git_rev_parse_clean(&canon_root, &["rev-parse", "--git-common-dir"])?;
+    let canon_common = canonicalize_relative(&canon_root, &common_raw)?;
+
+    if dot_git_meta.file_type().is_dir() {
+        let canon_dot_git = std::fs::canonicalize(&dot_git).ok()?;
+        return (canon_common == canon_dot_git).then_some(canon_common);
+    }
+    if !dot_git_meta.file_type().is_file() {
+        return None;
+    }
+
+    // Linked worktree: verify the target common_dir registers this exact worktree root back.
+    let git_dir_raw = git_rev_parse_clean(&canon_root, &["rev-parse", "--git-dir"])?;
+    let canon_git_dir = canonicalize_relative(&canon_root, &git_dir_raw)?;
+    let worktrees_dir = std::fs::canonicalize(canon_common.join("worktrees")).ok()?;
+    if canon_git_dir.parent() != Some(worktrees_dir.as_path()) {
+        return None;
+    }
+    let backref_raw = std::fs::read_to_string(canon_git_dir.join("gitdir")).ok()?;
+    let backref_path = canonicalize_relative(&canon_git_dir, backref_raw.trim())?;
+    (backref_path.parent() == Some(canon_root.as_path())).then_some(canon_common)
+}
+
 fn resolve_commit_sha(repo_root: &Path, rev: &str) -> Result<String, AppError> {
     if rev.is_empty() || rev.starts_with('-') || rev.chars().any(|c| c.is_control()) {
         return Err(AppError::Git(format!("invalid git ref: '{rev}'")));

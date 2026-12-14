@@ -327,6 +327,10 @@ pub struct PatternRule {
     #[serde(default)]
     pub regex: Option<String>,
     #[serde(default)]
+    pub mask_comments_and_strings: bool,
+    #[serde(default)]
+    pub multiline: bool,
+    #[serde(default)]
     pub query: Option<String>,
     #[serde(default)]
     pub language: Option<String>,

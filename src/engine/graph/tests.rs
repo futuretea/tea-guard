@@ -257,3 +257,75 @@ fn collect_rule_matches_subtracts_exclude_except_from_and_intersects_scope() {
     assert!(counts.iter().any(|c| c.rule_id == "graph/isolate/domains" && c.matched_files == 0));
     assert!(counts.iter().any(|c| c.rule_id == "graph/forbid/no-zod" && c.matched_files == 0));
 }
+
+#[test]
+fn forbid_imports_matches_dot_and_colon_external_prefixes_without_substring_false_positives() {
+    let cfg = GraphConfig {
+        forbid_imports: vec![
+            ForbidImportRule {
+                name: "no-jpa".into(),
+                from: vec!["src/**".into()],
+                except_from: vec![],
+                to: vec!["jakarta.persistence".into()],
+                symbols: vec![],
+                ignore_type_only: false,
+                transitive: false,
+                severity: Severity::Error,
+                why: None,
+                hint: None,
+            },
+            ForbidImportRule {
+                name: "no-lodash".into(),
+                from: vec!["src/**".into()],
+                except_from: vec![],
+                to: vec!["lodash".into()],
+                symbols: vec![],
+                ignore_type_only: false,
+                transitive: false,
+                severity: Severity::Error,
+                why: None,
+                hint: None,
+            },
+            ForbidImportRule {
+                name: "no-cpp-string".into(),
+                from: vec!["src/**".into()],
+                except_from: vec![],
+                to: vec!["string".into()],
+                symbols: vec![],
+                ignore_type_only: false,
+                transitive: false,
+                severity: Severity::Error,
+                why: None,
+                hint: None,
+            },
+            ForbidImportRule {
+                name: "no-ffi".into(),
+                from: vec!["src/**".into()],
+                except_from: vec![],
+                to: vec!["std::ffi".into()],
+                symbols: vec![],
+                ignore_type_only: false,
+                transitive: false,
+                severity: Severity::Error,
+                why: None,
+                hint: None,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let edges = vec![
+        edge("src/A.java", ImportTarget::External("jakarta.persistence".into()), 1),
+        edge("src/B.java", ImportTarget::External("jakarta.persistence.Entity".into()), 2),
+        edge("src/C.java", ImportTarget::External("jakarta.persistence_ext.Safe".into()), 3),
+        edge("src/d.rs", ImportTarget::External("std::ffi::OsStr".into()), 4),
+        edge("src/e.rs", ImportTarget::External("std::ffix::Safe".into()), 5),
+        edge("src/f.ts", ImportTarget::External("lodash.debounce".into()), 6),
+        edge("src/g.ts", ImportTarget::External("lodash/fp".into()), 7),
+        edge("src/h.cpp", ImportTarget::External("string.h".into()), 8),
+    ];
+
+    let diags = run_graph(&cfg, &edges, None).unwrap();
+    let files: Vec<&str> = diags.iter().map(|d| d.file.as_str()).collect();
+    assert_eq!(files, vec!["src/A.java", "src/B.java", "src/d.rs", "src/g.ts"]);
+}

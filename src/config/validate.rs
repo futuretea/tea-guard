@@ -174,13 +174,21 @@ fn validate_pattern_matcher(i: usize, rule: &mut PatternRule) -> Result<(), AppE
                 ))
             })
         }
-        (None, Some(q)) => validate_query_rule(
-            &format!("pattern.rules[{i}]"),
-            "query",
-            &rule.id,
-            q,
-            &mut rule.language,
-        ),
+        (None, Some(q)) => {
+            if rule.mask_comments_and_strings || rule.multiline {
+                return Err(AppError::Config(format!(
+                    "`pattern.rules[{i}]` (id '{}'): `mask_comments_and_strings` and `multiline` are only valid with `regex` rules",
+                    rule.id
+                )));
+            }
+            validate_query_rule(
+                &format!("pattern.rules[{i}]"),
+                "query",
+                &rule.id,
+                q,
+                &mut rule.language,
+            )
+        }
     }
 }
 

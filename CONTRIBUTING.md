@@ -33,7 +33,7 @@ cargo build --release
 
 - **Layer order**: `src/model/` → `src/config/`, `src/fs/` → `src/lang/` → `src/engine/` → `src/cli/`, `src/output/` → `src/app/`
 - **Engine isolation**: Built-in engines under `src/engine/` are pure and isolated from each other and from `src/fs/`, `src/cli/`, `src/output/`, and `src/app/`.
-- **Zero subprocesses in core**: Only `src/fs/git.rs` and `src/engine/plugin.rs` may spawn subprocesses (`std::process::Command`). Language parsers and built-in engines must stay purely offline and static.
+- **Zero subprocesses in core**: Only `src/fs/git.rs` and `src/engine/plugin/` may spawn subprocesses (`std::process::Command`). Language parsers and built-in engines must stay purely offline and static.
 - **Size discipline**: Keep files ≤ 600 lines, functions ≤ 80 lines, and cyclomatic complexity ≤ 15 (test helpers have relaxed overrides in `tea-guard.yaml`).
 
 ## Guidelines for Changes

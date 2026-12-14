@@ -1,4 +1,5 @@
 mod ignore;
+mod mask;
 mod presets;
 #[cfg(test)]
 mod tests;
@@ -13,7 +14,7 @@ use crate::model::{
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use presets::{run_presets, Presets};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
 
@@ -59,12 +60,26 @@ pub fn run_pattern(
                 run_presets(presets, file, pf, baseline, &mut diagnostics);
             }
         }
+        let mut masked_cache: Option<String> = None;
         for cr in &compiled {
             if !cr.paths.is_match(&file.rel_path) || cr.exclude.is_match(&file.rel_path) {
                 continue;
             }
             match &cr.matcher {
-                CompiledMatcher::Regex(re) => run_regex(cr, re, file, baseline, &mut diagnostics),
+                CompiledMatcher::Regex(re) => {
+                    let target_text = if cr.rule.mask_comments_and_strings {
+                        if let Some(pf) = parsed {
+                            masked_cache
+                                .get_or_insert_with(|| mask::mask_comments_and_strings(&file.content, pf))
+                                .as_str()
+                        } else {
+                            file.content.as_str()
+                        }
+                    } else {
+                        file.content.as_str()
+                    };
+                    run_regex(cr, re, target_text, file, baseline, &mut diagnostics);
+                }
                 CompiledMatcher::Query(qs) => {
                     if let Some(pf) = parsed {
                         run_query(cr, qs, file, pf, baseline, &mut diagnostics);
@@ -139,7 +154,9 @@ fn compile_rule(rule: &PatternRule) -> Result<CompiledRule<'_>, AppError> {
     let paths = build_glob_set(&rule.paths, &rule.id, "paths")?;
     let exclude = build_glob_set(&rule.exclude, &rule.id, "exclude")?;
     let matcher = match (&rule.regex, &rule.query) {
-        (Some(pat), None) => Regex::new(pat)
+        (Some(pat), None) => RegexBuilder::new(pat)
+            .multi_line(rule.multiline)
+            .build()
             .map(CompiledMatcher::Regex)
             .map_err(|e| AppError::Config(format!("invalid regex in rule '{}': {e}", rule.id)))?,
         (None, Some(q)) => compile_query_matcher(rule, q)?,
@@ -231,15 +248,47 @@ pub(super) fn node_line_span(node: Node<'_>) -> (usize, usize) {
 fn run_regex(
     cr: &CompiledRule<'_>,
     re: &Regex,
+    target_text: &str,
     file: &FileSnapshot,
     baseline: Option<&DiffBaseline>,
     out: &mut Vec<Diagnostic>,
 ) {
-    for (idx, text) in file.content.lines().enumerate() {
-        let line = idx + 1;
-        if line_allowed(baseline, &file.rel_path, line) && re.is_match(text) {
-            out.push(rule_diag(cr, &file.rel_path, line));
+    if !cr.rule.multiline {
+        for (idx, text) in target_text.lines().enumerate() {
+            let line = idx + 1;
+            if line_allowed(baseline, &file.rel_path, line) && re.is_match(text) {
+                out.push(rule_diag(cr, &file.rel_path, line));
+            }
         }
+        return;
+    }
+
+    let line_starts = compute_line_starts(target_text);
+    let mut seen = HashSet::new();
+    for m in re.find_iter(target_text) {
+        let start_line = byte_offset_to_line(&line_starts, m.start());
+        let end_byte = m.end().saturating_sub(1).max(m.start());
+        let end_line = byte_offset_to_line(&line_starts, end_byte).max(start_line);
+        if span_allowed(baseline, &file.rel_path, start_line, end_line) && seen.insert(start_line) {
+            out.push(rule_diag(cr, &file.rel_path, start_line));
+        }
+    }
+}
+
+fn compute_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(idx + 1);
+        }
+    }
+    starts
+}
+
+fn byte_offset_to_line(line_starts: &[usize], offset: usize) -> usize {
+    match line_starts.binary_search(&offset) {
+        Ok(idx) => idx + 1,
+        Err(idx) => idx.max(1),
     }
 }
 

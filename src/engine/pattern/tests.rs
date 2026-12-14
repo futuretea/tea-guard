@@ -13,6 +13,8 @@ fn invalid_custom_tree_sitter_query_returns_config_error() {
             paths: vec!["**/*.ts".into()],
             exclude: vec![],
             regex: None,
+            mask_comments_and_strings: false,
+            multiline: false,
             query: Some("(not_a_real_node_kind_xyz @hit".into()),
             language: Some("typescript".into()),
             severity: Severity::Error,
@@ -59,6 +61,8 @@ expect(() => oldRun()).toThrow();
             paths: vec!["**/*.ts".into()],
             exclude: vec![],
             regex: Some("FIXME".into()),
+            mask_comments_and_strings: false,
+            multiline: false,
             query: None,
             language: None,
             severity: Severity::Warn,
@@ -83,6 +87,23 @@ expect(() => oldRun()).toThrow();
         !out.diagnostics.iter().any(|d| d.line == 9),
         "untouched legacy line 9 must not be flagged in diff mode"
     );
+}
+
+fn regex_rule(id: &str, paths: &[&str], regex: &str, mask: bool, multiline: bool) -> PatternRule {
+    PatternRule {
+        id: id.into(),
+        paths: paths.iter().map(|s| (*s).into()).collect(),
+        exclude: vec![],
+        regex: Some(regex.into()),
+        mask_comments_and_strings: mask,
+        multiline,
+        query: None,
+        language: None,
+        severity: Severity::Error,
+        message: format!("rule {id}"),
+        why: None,
+        hint: None,
+    }
 }
 
 #[test]
@@ -112,23 +133,14 @@ fn multiline_ast_overlap_and_pure_deletion_inside_catch_block_detected_without_r
     let cfg = PatternConfig {
         presets: vec!["no-empty-catch".into()],
         rules: vec![
-            PatternRule {
-                id: "no-fixme".into(),
-                paths: vec!["**/*.ts".into()],
-                exclude: vec![],
-                regex: Some("FIXME".into()),
-                query: None,
-                language: None,
-                severity: Severity::Error,
-                message: "no FIXME".into(),
-                why: None,
-                hint: None,
-            },
+            regex_rule("no-fixme", &["**/*.ts"], "FIXME", false, false),
             PatternRule {
                 id: "no-eval".into(),
                 paths: vec!["**/*.ts".into()],
                 exclude: vec![],
                 regex: None,
+                mask_comments_and_strings: false,
+                multiline: false,
                 query: Some("(call_expression function: (identifier) @fn (#eq? @fn \"eval\")) @call".into()),
                 language: Some("typescript".into()),
                 severity: Severity::Error,
@@ -139,8 +151,6 @@ fn multiline_ast_overlap_and_pure_deletion_inside_catch_block_detected_without_r
         ],
     };
 
-    // Simulate: deletion anchor at line 1 (next to untouched FIXME) and line 5 (inside catch lines 4..=6),
-    // plus edited line 8 (inside multi-line eval call lines 7..=9).
     let mut baseline = DiffBaseline::default();
     baseline.changed_files.insert("src/del.ts".into());
     baseline.deletion_anchors.insert("src/del.ts".into(), vec![1, 5]);
@@ -149,21 +159,9 @@ fn multiline_ast_overlap_and_pure_deletion_inside_catch_block_detected_without_r
         .insert("src/del.ts".into(), vec![LineRange { start: 8, end: 8 }]);
 
     let out = run_pattern(&cfg, &files, &parsed_map, Some(&baseline)).unwrap();
-    assert!(
-        out.diagnostics.iter().any(|d| d.rule_id == "pattern/no-empty-catch" && d.line == 4),
-        "deleting body inside catch block must trigger no-empty-catch; got {:?}",
-        out.diagnostics
-    );
-    assert!(
-        out.diagnostics.iter().any(|d| d.rule_id == "pattern/no-eval" && d.line == 7),
-        "editing inner line of multi-line AST capture must trigger query rule; got {:?}",
-        out.diagnostics
-    );
-    assert!(
-        !out.diagnostics.iter().any(|d| d.rule_id == "pattern/no-fixme"),
-        "deletion anchor at line 1 must not false-trigger untouched regex line; got {:?}",
-        out.diagnostics
-    );
+    assert!(out.diagnostics.iter().any(|d| d.rule_id == "pattern/no-empty-catch" && d.line == 4));
+    assert!(out.diagnostics.iter().any(|d| d.rule_id == "pattern/no-eval" && d.line == 7));
+    assert!(!out.diagnostics.iter().any(|d| d.rule_id == "pattern/no-fixme"));
 }
 
 #[test]
@@ -233,13 +231,14 @@ fn custom_query_tsx_dedup_python_empty_except_and_rule_matches() {
         rules: vec![
             PatternRule {
                 id: "no-eval".into(), paths: vec!["src/**/*.tsx".into(), "legacy/**".into()], exclude: vec![],
-                regex: None, query: Some("(call_expression function: (identifier) @fn (#eq? @fn \"eval\"))".into()),
+                regex: None, mask_comments_and_strings: false, multiline: false,
+                query: Some("(call_expression function: (identifier) @fn (#eq? @fn \"eval\"))".into()),
                 language: Some("typescript".into()), severity: Severity::Error, message: "no eval".into(),
                 why: Some("security".into()), hint: None,
             },
             PatternRule {
                 id: "no-z".into(), paths: vec!["**/*.ts".into()], exclude: vec!["src/old.ts".into()],
-                regex: Some("const z".into()), query: None, language: None,
+                regex: Some("const z".into()), mask_comments_and_strings: false, multiline: false, query: None, language: None,
                 severity: Severity::Warn, message: "no z".into(), why: None, hint: None,
             },
         ],
@@ -266,4 +265,123 @@ fn custom_query_tsx_dedup_python_empty_except_and_rule_matches() {
     assert_eq!(counts.iter().find(|c| c.glob == "src/**/*.tsx").unwrap().matched_files, 1);
     assert_eq!(counts.iter().find(|c| c.glob == "legacy/**").unwrap().matched_files, 0);
     assert_eq!(counts.iter().find(|c| c.glob == "**/*.ts").unwrap().matched_files, 0);
+}
+
+const MASK_FIXTURES: &[(&str, &str, usize)] = &[
+    ("a.ts", "// BAD_CALL comment 中文\nconst s = \"BAD_CALL\";\nconst ok = `safe ${keep(\"BAD_CALL\")}`;\nconst t = `prefix ${BAD_CALL(\"BAD_CALL\")} suffix`;\n", 4),
+    ("a.go", "package p\n// BAD_CALL\nvar s = `BAD_CALL\nBAD_CALL`\nfunc f() { BAD_CALL() }\n", 5),
+    ("a.py", "# BAD_CALL\ns = \"\"\"BAD_CALL\nBAD_CALL\"\"\"\nx = f\"hi {BAD_CALL('BAD_CALL')}\"\n", 4),
+    ("a.rs", "/* BAD_CALL\nBAD_CALL */\nconst S: &str = r#\"BAD_CALL\"#;\nfn f() { BAD_CALL(); }\n", 4),
+    ("A.java", "class A {\n  // BAD_CALL 中文\n  String s = \"\"\"\n    BAD_CALL\n  \"\"\";\n  void f() { BAD_CALL(); }\n}\n", 6),
+    ("A.kt", "// BAD_CALL\nval a = \"BAD_CALL\"\nval b = \"hi ${BAD_CALL()}\"\n", 3),
+    ("A.scala", "object A {\n  // BAD_CALL\n  val a = \"BAD_CALL\"\n  val b = s\"hi ${BAD_CALL()}\"\n}\n", 4),
+    ("a.swift", "// BAD_CALL\nlet a = \"BAD_CALL\"\nlet b = \"hi \\(BAD_CALL())\"\n", 3),
+    ("a.php", "<?php\n// BAD_CALL\n$a = 'BAD_CALL';\n$b = \"BAD_CALL {$obj->BAD_CALL()}\";\n", 4),
+    ("a.rb", "# BAD_CALL\na = 'BAD_CALL'\nb = \"hi #{BAD_CALL()}\"\n", 3),
+    ("A.cs", "class A {\n  // BAD_CALL\n  string a = @\"BAD_CALL\";\n  string b = $\"hi {BAD_CALL()}\";\n}\n", 4),
+    ("a.c", "/* BAD_CALL */\nconst char *s = \"BAD_CALL\";\nvoid f(void) { BAD_CALL(); }\n", 3),
+    ("a.cpp", "// BAD_CALL\nconst char *s = R\"(BAD_CALL)\";\nvoid f() { BAD_CALL(); }\n", 3),
+    ("a.lua", "-- BAD_CALL\nlocal s = [[BAD_CALL]]\nBAD_CALL()\n", 3),
+];
+
+#[test]
+fn mask_comments_and_strings_hides_literals_preserves_interpolations_and_line_numbers_across_13_languages() {
+    let dir = TempDir::new().unwrap();
+    let files: Vec<FileSnapshot> = MASK_FIXTURES
+        .iter()
+        .map(|(path, src, _)| FileSnapshot {
+            rel_path: (*path).into(),
+            line_count: src.lines().count(),
+            content: (*src).into(),
+        })
+        .collect();
+    let ctx = ResolverContext::build(dir.path(), &files, &LanguagesConfig::default()).unwrap();
+    let parsed = parse_all(&files, &ctx);
+    let parsed_map: HashMap<&str, &ParsedFile> =
+        parsed.iter().map(|p| (p.rel_path.as_str(), p)).collect();
+
+    let cfg = PatternConfig {
+        presets: vec![],
+        rules: vec![regex_rule("no-bad-call", &["**"], "BAD_CALL", true, false)],
+    };
+
+    let out = run_pattern(&cfg, &files, &parsed_map, None).unwrap();
+    for (path, _, expected_line) in MASK_FIXTURES {
+        let hits: Vec<usize> = out
+            .diagnostics
+            .iter()
+            .filter(|d| d.file == *path)
+            .map(|d| d.line)
+            .collect();
+        assert_eq!(
+            hits,
+            vec![*expected_line],
+            "unexpected masked hits for {path}: got {hits:?}, expected [{expected_line}]"
+        );
+    }
+}
+
+#[test]
+fn multiline_masked_regex_matches_across_lines_and_respects_diff_hunks() {
+    let dir = TempDir::new().unwrap();
+    let src = concat!(
+        "class Repo {\n",
+        "  // legacy untouched multiline call:\n",
+        "  void oldCall() {\n",
+        "    rawQuery(\n",
+        "      \"SELECT 1\"\n",
+        "    );\n",
+        "  }\n",
+        "  // rawQuery(\n",
+        "  //   \"inside comment\"\n",
+        "  // );\n",
+        "  void newCall() {\n",
+        "    rawQuery(\n",
+        "      \"SELECT 2\"\n",
+        "    );\n",
+        "  }\n",
+        "}\n",
+    );
+    let files = vec![FileSnapshot {
+        rel_path: "Repo.java".into(),
+        line_count: src.lines().count(),
+        content: src.into(),
+    }];
+    let ctx = ResolverContext::build(dir.path(), &files, &LanguagesConfig::default()).unwrap();
+    let parsed = parse_all(&files, &ctx);
+    let parsed_map: HashMap<&str, &ParsedFile> =
+        parsed.iter().map(|p| (p.rel_path.as_str(), p)).collect();
+
+    let cfg = PatternConfig {
+        presets: vec![],
+        rules: vec![PatternRule {
+            id: "no-raw-query".into(),
+            paths: vec!["**/*.java".into()],
+            exclude: vec![],
+            regex: Some(r"^\s*rawQuery\s*\(\s*\)\s*;$".into()),
+            mask_comments_and_strings: true,
+            multiline: true,
+            query: None,
+            language: None,
+            severity: Severity::Error,
+            message: "Do not call rawQuery".into(),
+            why: None,
+            hint: None,
+        }],
+    };
+
+    // Full scan: lines 4 and 12 match; comment on lines 8..=10 is masked.
+    let full = run_pattern(&cfg, &files, &parsed_map, None).unwrap();
+    let full_lines: Vec<usize> = full.diagnostics.iter().map(|d| d.line).collect();
+    assert_eq!(full_lines, vec![4, 12]);
+
+    // Diff mode: only line 13 (inside lines 12..=14) changed -> only line 12 reported.
+    let mut baseline = DiffBaseline::default();
+    baseline.changed_files.insert("Repo.java".into());
+    baseline
+        .changed_hunks
+        .insert("Repo.java".into(), vec![LineRange { start: 13, end: 13 }]);
+    let diff = run_pattern(&cfg, &files, &parsed_map, Some(&baseline)).unwrap();
+    let diff_lines: Vec<usize> = diff.diagnostics.iter().map(|d| d.line).collect();
+    assert_eq!(diff_lines, vec![12]);
 }

@@ -17,9 +17,9 @@
 ## 核心保障
 
 1. **内置引擎零外部运行时**：`graph`、`structure`、`docs`、`co_change`、`size`、`pattern` 与 `radar` 完全依靠内置 Tree-sitter 语法解析器与本地文件系统/Git 元数据运行。
-2. **外部插件默认拒绝（fail-closed）**：`tea-guard.yaml` 中声明的外部命令绝不静默执行，必须经用户本地显式授权（`tea-guard trust`）或传入 CLI 标志（`--trust-plugins`）。
+2. **外部插件默认拒绝（fail-closed）**：`tea-guard.yaml` 中声明的外部命令绝不静默执行，必须经本地授权（`tea-guard trust`）、CI 指纹白名单（`--trust-plugin <id>=<sha256>` / `TEA_GUARD_TRUSTED_PLUGINS`）或显式全量授权（`--trust-plugins`）。
 3. **零配置开箱即用**：在没有 `tea-guard.yaml` 的任意仓库直接运行 `tea-guard check`，即自动启用内置增量体量棘轮、新增循环依赖拦截与高置信度代码/测试坏味道 preset。
-4. **静态盲区保守放行**：动态导入、通配星号导入与 Go dot-import 绝不在 `check` 中制造误报，仅在 `--verbose` 与 `report` 中如实披露。
+4. **静态盲区保守放行**：动态导入、未解析的内部通配导入与 Go dot-import 绝不在 `check` 中制造误报，仅在 `--verbose` 与 `report` 中如实披露（JVM 外部通配符导入仍会生成外部依赖边，避免绕过 `forbid_imports`）。
 
 ## 安装
 
@@ -130,7 +130,7 @@ size:
 
 | 命令 | 说明 |
 |------|------|
-| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json] [--trust-plugins] [--verbose]` | 执行规则门禁。在有提交历史的 Git 仓库中默认按 `--diff HEAD` 增量运行；无提交历史时自动回退为 `--all` 并提示。 |
+| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | 执行规则门禁。在有提交历史的 Git 仓库中默认按 `--diff HEAD` 增量运行；无提交历史时自动回退为 `--all` 并提示。 |
 | `tea-guard report [--format human\|agent\|json] [--exclude-tests] [--verbose]` | 只读熵体检雷达（高频大文件热点、目录连续 `fix` 熔断、净增排行、僵尸规则、零入度孤岛模块、失效 `ignore`、冗余放宽 `override`、豁免统计与解析盲区）。永不执行外部插件。 |
 | `tea-guard trust` | 为当前仓库配置的外部插件计算 SHA-256 指纹并写入仓库外的用户信任账本（`0600` 原子写 JSON）。 |
 | `tea-guard init [--force] [--minimal]` | 自动探测仓库（语言、测试、文档、TSX 视图）生成开箱通过的 `tea-guard.yaml`（加 `--minimal` 生成静态样板）。文件已存在且未加 `--force` 时以退出码 `2` 拒绝覆盖。 |
@@ -155,8 +155,8 @@ size:
 - `docs`：可选的仓内路径防漂移检查（`paths`、`exclude`、`roots`、`ignore_patterns`），支持 `README.md`、`REVIEW.md`、`AGENTS.md`、`docs/**/*.md` 与项目 Skill，在 `--diff` 和 `--all` 模式下均生效并跳过代码块与非根路径词元。
 - `co_change`：diff 模式跨文件协同改动契约（`id`、`when`、`exclude`、可选针对增删改行的 `when_matching` 正则、`require`、`require_all`），确保源改动或删除时同步更新派生文件、清单或迁移脚本。
 - `size`：四态增量棘轮（`exclude_tests`、`max_file_lines`、`max_func_lines`、`max_cyclomatic`、`legacy_growth_limit`、`legacy_func_growth_limit`、`exclude` 与按路径分档的 `overrides`）。
-- `languages`：Monorepo 多 `tsconfig.json` 就近自动发现（或显式 `languages.typescript.tsconfig`）、Go `go.work`/`go.mod` 与仓内受限本地 `replace` 解析、Python `source_roots`、Rust crate 解析、共享 JVM（`java`/`kotlin`/`scala`）自动推导/可配 `source_roots` 与跨语言解析、Swift SPM 模块自动发现（`languages.swift.module_roots`）、PHP `composer.json` PSR-4 与命名空间索引（`languages.php.source_roots`）、Ruby `require`/`require_relative`（`languages.ruby.source_roots`）、C# 命名空间与类型索引、C/C++ `#include` 解析（`languages.c.include_dirs` / `languages.cpp.include_dirs`）及 Lua `require` 解析（`languages.lua.source_roots`）。
-- `pattern`：内置 `presets` 与自定义 `rules`（`regex` 或 Tree-sitter `query` + `language`），`--diff` 模式下支持多行 AST 跨度与块内纯删除锚点精确命中。
+- `languages`：Monorepo 多 `tsconfig.json` 就近自动发现（或显式 `languages.typescript.tsconfig`）、Go `go.work`/`go.mod` 与仓内受限本地 `replace` 解析、Python `source_roots`、Rust crate 解析、共享 JVM（`java`/`kotlin`/`scala`）自动推导/可配 `source_roots`、跨语言解析、外部通配符依赖边及高置信内联全限定注解/类型提取（仅源码级静态分析，字节码/反射分析不在核心范围内）、Swift SPM 模块自动发现（`languages.swift.module_roots`）、PHP `composer.json` PSR-4 与命名空间索引（`languages.php.source_roots`）、Ruby `require`/`require_relative`（`languages.ruby.source_roots`）、C# 命名空间与类型索引、C/C++ `#include` 解析（`languages.c.include_dirs` / `languages.cpp.include_dirs`）及 Lua `require` 解析（`languages.lua.source_roots`）。
+- `pattern`：内置 `presets` 与自定义 `rules`（`regex` 支持可选 `mask_comments_and_strings: true` 语法树遮罩与线性时间 `multiline: true`，或 Tree-sitter `query` + `language`），`--diff` 模式下支持多行跨度与块内纯删除锚点精确命中。
 - `radar`：`window_days`、`max_commits`、`dir_depth`、`fix_streak_threshold`、`top_hotspots`、`orphan_exclude`、`top_orphans`、`cross_domain_fix_threshold`、`top_cross_domain_fixes`、`bypass_min_wrapper_callers`、`bypass_ignore`、`top_bypasses`（输出零入度 `ORPHAN`、未命中 `STALE_IGNORE`、冗余放宽 `STALE_OVERRIDE`、跨兄弟域共现修复 `CROSS_DOMAIN_FIX` 与外部依赖原语旁路 `BYPASS`）。
 
 ## 行内抑制（`tea-guard:ignore`）
@@ -190,7 +190,9 @@ plugins:
 
 ### 信任账本与指纹
 - 账本路径优先级：`TEA_GUARD_CONFIG_DIR/trusted.json` > `XDG_CONFIG_HOME/tea-guard/trusted.json` > `~/.config/tea-guard/trusted.json`。
-- 指纹对 `(canonical_repo_root, id, argv, canonical_cwd, protocol)` 做 SHA-256 哈希；修改 `id`、`argv`、`cwd`、`protocol` 或把配置复制到其他仓库都会立即失效。
+- 内容指纹对 `("v2", id, argv, rel_cwd, protocol)` 做 SHA-256 哈希，同一插件配置在不同工作目录、`git worktree` 和 CI runner 上产出一致的 64 位摘要；修改 `id`、`argv`、`cwd` 或 `protocol` 会立即失效。
+- 本地账本按仓库规范 Git 公共目录（`--git-common-dir`，天然共享给关联 `git worktree` 且防跨仓复制重放）或非 Git 目录的规范根路径隔离。
+- 临时 PR CI 请优先使用 `--trust-plugin <id>=<sha256>`（可重复）或 `TEA_GUARD_TRUSTED_PLUGINS`（逗号/换行分隔）精确放行已审定插件，而非无条件放行的 `--trust-plugins`；`tea-guard trust` 会直接输出可复制的 `<id>=<sha256>`。
 - `cwd` 经规范化并严格限制在 `canonical_repo_root` 内（通过 `..` 或符号链接逃逸将以退出码 `2` 终止）。
 
 ### 传给插件的环境变量契约

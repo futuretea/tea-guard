@@ -261,12 +261,18 @@ fn cmd_check(
         Some(b) => b.changed_files.iter().cloned().collect(),
         None => files.iter().map(|f| f.rel_path.clone()).collect(),
     };
+    let env_trusted = std::env::var("TEA_GUARD_TRUSTED_PLUGINS").ok();
+    let explicit_trusted =
+        plugin::parse_explicit_plugin_trusts(&args.trust_plugin, env_trusted.as_deref())?;
+    let repo_scope_key = resolve_plugin_scope_key(repo_root);
     let plugin_ctx = plugin::PluginRunContext {
         repo_root,
+        repo_scope_key: repo_scope_key.as_deref(),
         mode: &mode,
         diff_base: diff_base.as_deref(),
         changed_files: &plugin_files,
         trust_plugins: args.trust_plugins,
+        explicit_trusted: &explicit_trusted,
         ledger_path_override: None,
     };
 
@@ -509,18 +515,27 @@ fn collect_stale_ignores(
     stale
 }
 
+fn resolve_plugin_scope_key(repo_root: &Path) -> Option<String> {
+    git::resolve_git_common_dir(repo_root).and_then(|p| p.to_str().map(ToString::to_string))
+}
+
 fn cmd_trust(repo_root: &Path, explicit_config: Option<&Path>) -> Result<(String, i32), AppError> {
     let cfg = config::load_config(repo_root, explicit_config)?;
-    let fps = plugin::trust_repo_plugins(repo_root, &cfg.plugins, None)?;
-    let msg = if fps.is_empty() {
+    let scope_key = resolve_plugin_scope_key(repo_root);
+    let entries = plugin::trust_repo_plugins(repo_root, scope_key.as_deref(), &cfg.plugins, None)?;
+    let msg = if entries.is_empty() {
         "No external plugins configured; cleared trusted plugin entries for this repository.\n"
             .to_string()
     } else {
-        format!(
-            "Trusted {} plugin(s) for repository ({}).\n",
-            fps.len(),
+        let mut out = format!(
+            "Trusted {} plugin(s) for repository ({}):\n",
+            entries.len(),
             repo_root.display()
-        )
+        );
+        for (id, fp) in entries {
+            out.push_str(&format!("  {id}={fp}\n"));
+        }
+        out
     };
     Ok((msg, 0))
 }

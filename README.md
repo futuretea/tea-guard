@@ -17,9 +17,9 @@ In fast-moving and AI-assisted repositories, prose rules (`AGENTS.md`, `REVIEW.m
 ## Core Guarantees
 
 1. **Zero external runtime for built-in engines**: `graph`, `structure`, `docs`, `co_change`, `size`, `pattern`, and `radar` run purely via embedded Tree-sitter grammars and local filesystem/Git metadata.
-2. **Fail-closed external plugin trust**: External commands declared in `tea-guard.yaml` are never executed silently. They require explicit local authorization (`tea-guard trust`) or an explicit CLI opt-in (`--trust-plugins`).
+2. **Fail-closed external plugin trust**: External commands declared in `tea-guard.yaml` are never executed silently. They require explicit local authorization (`tea-guard trust`), pinned CI allowlisting (`--trust-plugin <id>=<sha256>` / `TEA_GUARD_TRUSTED_PLUGINS`), or unconditional opt-in (`--trust-plugins`).
 3. **Zero-config defaults**: Running `tea-guard check` in any repository without `tea-guard.yaml` enables built-in diff-aware ratchets, new-cycle detection, and high-confidence test/code smell presets.
-4. **Conservative on static blind spots**: Dynamic imports, wildcard star imports, and Go dot-imports never cause false-positive failures in `check`; they are tracked in `--verbose` and `report`.
+4. **Conservative on static blind spots**: Dynamic imports, unresolved internal wildcard imports, and Go dot-imports never cause false-positive failures in `check`; they are tracked in `--verbose` and `report` (external JVM wildcard imports emit external edges so `forbid_imports` cannot be bypassed).
 
 ## Install
 
@@ -130,7 +130,7 @@ size:
 
 | Command | Purpose |
 |---------|---------|
-| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json] [--trust-plugins] [--verbose]` | Enforce rules. Defaults to `--diff HEAD` in Git repos with commits; falls back to `--all` with a note if no Git commits exist. |
+| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | Enforce rules. Defaults to `--diff HEAD` in Git repos with commits; falls back to `--all` with a note if no Git commits exist. |
 | `tea-guard report [--format human\|agent\|json] [--exclude-tests] [--verbose]` | Read-only entropy radar (hotspots, directory fix-streak alerts, file growth, zombie rules, orphan modules, stale ignores, stale overrides, ignores, unresolved imports). Never executes external plugins. |
 | `tea-guard trust` | Record SHA-256 trust fingerprints for the current repository's configured plugins in the user trust ledger (`0600` atomic JSON, outside the repo). |
 | `tea-guard init [--force] [--minimal]` | Auto-detect the repository (languages, tests, docs, TSX views) and write a ready-to-pass `tea-guard.yaml` (or static template with `--minimal`). Fails with exit code `2` if `tea-guard.yaml` already exists unless `--force` is passed. |
@@ -155,8 +155,8 @@ size:
 - `docs`: opt-in broken repository path link checker (`paths`, `exclude`, `roots`, `ignore_patterns`) across `README.md`, `REVIEW.md`, `AGENTS.md`, `docs/**/*.md`, and project skills; runs in both `--diff` and `--all` modes, skipping fenced code blocks and non-root prose tokens.
 - `co_change`: diff-mode cross-file sync contracts (`id`, `when`, `exclude`, optional `when_matching` regex on added/modified/removed diff lines, `require`, `require_all`) to keep derived artifacts, manifests, or migrations in sync when source files change or are deleted.
 - `size`: four-state diff ratchet (`exclude_tests`, `max_file_lines`, `max_func_lines`, `max_cyclomatic`, `legacy_growth_limit`, `legacy_func_growth_limit`, `exclude`, and per-path `overrides`).
-- `languages`: monorepo multi-`tsconfig.json` nearest-ancestor auto-discovery (or explicit `languages.typescript.tsconfig`), Go `go.work`/`go.mod` with confined local `replace` resolution, Python `source_roots`, Rust crate resolution, shared JVM (`java`/`kotlin`/`scala`) auto-inferred/configured `source_roots` with cross-language resolution, Swift SPM/module auto-discovery (`languages.swift.module_roots`), PHP `composer.json` PSR-4 + namespace indexing (`languages.php.source_roots`), Ruby `require`/`require_relative` (`languages.ruby.source_roots`), C# namespace/type indexing, C/C++ `#include` resolution (`languages.c.include_dirs` / `languages.cpp.include_dirs`), and Lua `require` resolution (`languages.lua.source_roots`).
-- `pattern`: built-in `presets` and custom `rules` (`regex` or Tree-sitter `query` + `language`), diff-hunk scoped in `--diff` mode with multi-line AST span and pure-deletion-in-block detection.
+- `languages`: monorepo multi-`tsconfig.json` nearest-ancestor auto-discovery (or explicit `languages.typescript.tsconfig`), Go `go.work`/`go.mod` with confined local `replace` resolution, Python `source_roots`, Rust crate resolution, shared JVM (`java`/`kotlin`/`scala`) auto-inferred/configured `source_roots` with cross-language resolution, external wildcard edges, and high-confidence inline FQN annotations/types (source-level only; bytecode/reflection analysis remains out of scope), Swift SPM/module auto-discovery (`languages.swift.module_roots`), PHP `composer.json` PSR-4 + namespace indexing (`languages.php.source_roots`), Ruby `require`/`require_relative` (`languages.ruby.source_roots`), C# namespace/type indexing, C/C++ `#include` resolution (`languages.c.include_dirs` / `languages.cpp.include_dirs`), and Lua `require` resolution (`languages.lua.source_roots`).
+- `pattern`: built-in `presets` and custom `rules` (`regex` with optional `mask_comments_and_strings: true` CST masking and linear-time `multiline: true`, or Tree-sitter `query` + `language`), diff-hunk scoped in `--diff` mode with multi-line span and pure-deletion-in-block detection.
 - `radar`: `window_days`, `max_commits`, `dir_depth`, `fix_streak_threshold`, `top_hotspots`, `orphan_exclude`, `top_orphans`, `cross_domain_fix_threshold`, `top_cross_domain_fixes`, `bypass_min_wrapper_callers`, `bypass_ignore`, `top_bypasses` (surfaces zero-in-degree `ORPHAN` modules, unused `STALE_IGNORE` directives, redundant `STALE_OVERRIDE` entries, multi-domain `CROSS_DOMAIN_FIX` clusters, and external dependency `BYPASS` candidates).
 
 ## Inline Suppression (`tea-guard:ignore`)
@@ -190,7 +190,9 @@ plugins:
 
 ### Trust Ledger & Fingerprinting
 - Ledger path resolution: `TEA_GUARD_CONFIG_DIR/trusted.json` > `XDG_CONFIG_HOME/tea-guard/trusted.json` > `~/.config/tea-guard/trusted.json`.
-- Fingerprints hash `(canonical_repo_root, id, argv, canonical_cwd, protocol)` with SHA-256. Any change to `argv`, `cwd`, `protocol`, `id`, or copying the config to another repository invalidates trust.
+- Content fingerprints hash `("v2", id, argv, rel_cwd, protocol)` with SHA-256 so the same plugin definition yields the same 64-char hex digest across checkouts, `git worktree`s, and CI runners. Any change to `id`, `argv`, `cwd`, or `protocol` invalidates trust.
+- Local ledger entries are scoped by the repository's canonical Git common directory (sharing trust across linked `git worktree`s while preventing cross-repo replay) or canonical repo root outside Git.
+- For ephemeral PR CI, pin exact plugin digests via `--trust-plugin <id>=<sha256>` (repeatable) or `TEA_GUARD_TRUSTED_PLUGINS` (comma/newline separated) rather than unconditional `--trust-plugins`. `tea-guard trust` prints ready-to-copy `<id>=<sha256>` entries.
 - `cwd` is canonicalized and strictly confined within `canonical_repo_root` (escapes via `..` or symlinks exit with code `2`).
 
 ### Environment Contract Passed to Plugins
