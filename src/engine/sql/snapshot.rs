@@ -1,5 +1,5 @@
 use super::ast_util::parse_sql;
-use super::catalog::{ForeignKeyState, SchemaCatalog, TableState};
+use super::catalog::{ForeignKeyState, IndexColOrder, SchemaCatalog, TableState};
 use crate::config::SqlConfig;
 use crate::model::{normalize_rel_path, Diagnostic, EngineKind, FileSnapshot};
 use sqlparser::ast::ReferentialAction;
@@ -212,7 +212,13 @@ fn diff_primary_key(
     }
 }
 
-type IndexSig = (bool, Vec<String>, Vec<String>, Option<String>, Option<String>);
+type IndexSig = (
+    bool,
+    Vec<(String, IndexColOrder)>,
+    Vec<String>,
+    Option<String>,
+    Option<String>,
+);
 
 fn index_sigs(table: &TableState) -> BTreeSet<IndexSig> {
     table
@@ -220,9 +226,15 @@ fn index_sigs(table: &TableState) -> BTreeSet<IndexSig> {
         .iter()
         .filter(|i| !i.from_primary_key)
         .map(|i| {
+            let cols = i
+                .columns
+                .iter()
+                .cloned()
+                .zip(i.col_orders.iter().copied())
+                .collect();
             (
                 i.unique,
-                i.columns.clone(),
+                cols,
                 i.include.clone(),
                 i.method.clone(),
                 i.predicate_norm.clone(),
@@ -231,12 +243,26 @@ fn index_sigs(table: &TableState) -> BTreeSet<IndexSig> {
         .collect()
 }
 
+fn format_ordered_col((col, ord): &(String, IndexColOrder)) -> String {
+    let mut s = col.clone();
+    if ord.desc {
+        s.push_str(" DESC");
+    }
+    match ord.nulls_first {
+        Some(true) => s.push_str(" NULLS FIRST"),
+        Some(false) => s.push_str(" NULLS LAST"),
+        None => {}
+    }
+    s
+}
+
 fn format_idx_sig((unique, cols, include, method, pred): &IndexSig) -> String {
     let kind = if *unique { "UNIQUE INDEX" } else { "INDEX" };
     let using_part = method
         .as_deref()
         .map(|m| format!(" USING {m}"))
         .unwrap_or_default();
+    let col_list: Vec<String> = cols.iter().map(format_ordered_col).collect();
     let inc_part = if include.is_empty() {
         String::new()
     } else {
@@ -246,7 +272,7 @@ fn format_idx_sig((unique, cols, include, method, pred): &IndexSig) -> String {
         .as_deref()
         .map(|p| format!(" WHERE {p}"))
         .unwrap_or_default();
-    format!("{kind}{using_part} ({}){inc_part}{where_part}", cols.join(", "))
+    format!("{kind}{using_part} ({}){inc_part}{where_part}", col_list.join(", "))
 }
 
 fn diff_indexes(

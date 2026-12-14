@@ -1,8 +1,8 @@
 use super::alter::{apply_alter_op, apply_table_constraint};
 use super::ast_util::{
-    canonical_table_name, display_object_name, index_col_name, non_zero_line, normalize_data_type,
-    normalize_predicate_expr, object_name_parts, qualify_index_name, stmt_start_line,
-    table_schema_prefix,
+    canonical_table_name, display_object_name, index_col_name, index_col_order, non_zero_line,
+    normalize_data_type, normalize_predicate_expr, object_name_parts, qualify_index_name,
+    stmt_start_line, table_schema_prefix,
 };
 use sqlparser::ast::{
     AlterTable, AlterTableOperation, ColumnDef, ColumnOption, CommentDef, CommentObject,
@@ -23,10 +23,17 @@ pub(super) struct ColumnState {
     pub(super) defined_line: usize,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct IndexColOrder {
+    pub(super) desc: bool,
+    pub(super) nulls_first: Option<bool>,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct IndexState {
     pub(super) name: Option<String>,
     pub(super) columns: Vec<String>,
+    pub(super) col_orders: Vec<IndexColOrder>,
     pub(super) include: Vec<String>,
     pub(super) method: Option<String>,
     pub(super) unique: bool,
@@ -174,6 +181,14 @@ impl SchemaCatalog {
             return;
         }
         let cols: Vec<String> = ci.columns.iter().map(index_col_name).collect();
+        let col_orders: Vec<IndexColOrder> = ci
+            .columns
+            .iter()
+            .map(|ic| {
+                let (desc, nulls_first) = index_col_order(ic);
+                IndexColOrder { desc, nulls_first }
+            })
+            .collect();
         if !cols.is_empty() {
             let predicate_norm = ci.predicate.as_ref().map(normalize_predicate_expr);
             let method = ci
@@ -189,6 +204,7 @@ impl SchemaCatalog {
             table.indexes.push(IndexState {
                 name: idx_name,
                 columns: cols,
+                col_orders,
                 include,
                 method,
                 unique: ci.unique,
@@ -422,6 +438,7 @@ pub(super) fn insert_column(table: &mut TableState, file: &str, line: usize, col
         table.indexes.push(IndexState {
             name: pk_name,
             columns: vec![key.clone()],
+            col_orders: vec![IndexColOrder::default()],
             include: Vec::new(),
             method: None,
             unique: true,
@@ -440,6 +457,7 @@ pub(super) fn insert_column(table: &mut TableState, file: &str, line: usize, col
         table.indexes.push(IndexState {
             name: uq_name,
             columns: vec![key.clone()],
+            col_orders: vec![IndexColOrder::default()],
             include: Vec::new(),
             method: None,
             unique: true,

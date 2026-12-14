@@ -1,7 +1,7 @@
 use crate::config::SqlDialectKind;
 use sqlparser::ast::{
-    DataType, ExactNumberInfo, Expr, IndexColumn, ObjectName, SetExpr, Spanned, Statement,
-    TimezoneInfo,
+    DataType, ExactNumberInfo, Expr, IndexColumn, ObjectName, OrderBySort, SetExpr, Spanned,
+    Statement, TimezoneInfo,
 };
 use sqlparser::dialect::{
     Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
@@ -13,13 +13,242 @@ pub(super) fn parse_sql(
     dialect: SqlDialectKind,
     content: &str,
 ) -> Result<Vec<Statement>, String> {
+    let preprocessed;
+    let source = if dialect == SqlDialectKind::Postgresql {
+        preprocessed = strip_pg_do_blocks(content);
+        preprocessed.as_str()
+    } else {
+        content
+    };
     let d: Box<dyn Dialect> = match dialect {
         SqlDialectKind::Generic => Box::new(GenericDialect {}),
         SqlDialectKind::Postgresql => Box::new(PostgreSqlDialect {}),
         SqlDialectKind::Mysql => Box::new(MySqlDialect {}),
         SqlDialectKind::Sqlite => Box::new(SQLiteDialect {}),
     };
-    Parser::parse_sql(d.as_ref(), content).map_err(|e| e.to_string())
+    Parser::parse_sql(d.as_ref(), source).map_err(|e| e.to_string())
+}
+
+/// Replaces top-level PostgreSQL `DO [LANGUAGE ...] $tag$...$tag$ [LANGUAGE ...];` blocks
+/// with spaces while keeping all newlines intact so subsequent statement line numbers stay exact.
+/// Unclosed/malformed `DO` blocks are left untouched so `sqlparser` reports a parse error.
+pub(super) fn strip_pg_do_blocks(content: &str) -> String {
+    let bytes = content.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    let mut at_stmt_start = true;
+
+    while i < bytes.len() {
+        let next = skip_ws_and_comments(bytes, i);
+        if next != i {
+            i = next;
+            continue;
+        }
+        if at_stmt_start {
+            if let Some(end) = match_pg_do_stmt(bytes, i) {
+                for b in &mut out[i..end] {
+                    if *b != b'\n' {
+                        *b = b' ';
+                    }
+                }
+                i = end;
+                at_stmt_start = true;
+                continue;
+            }
+        }
+        if bytes[i] == b';' {
+            at_stmt_start = true;
+            i += 1;
+            continue;
+        }
+        at_stmt_start = false;
+        i = advance_non_comment_token(bytes, i);
+    }
+    String::from_utf8(out).unwrap_or_else(|_| content.to_string())
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i = skip_block_comment(bytes, i);
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+fn skip_block_comment(bytes: &[u8], mut i: usize) -> usize {
+    let mut depth = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            depth += 1;
+            i += 2;
+        } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    bytes.len()
+}
+
+fn advance_non_comment_token(bytes: &[u8], i: usize) -> usize {
+    if (bytes[i] == b'e' || bytes[i] == b'E')
+        && bytes.get(i + 1) == Some(&b'\'')
+        && (i == 0 || !is_ident_byte(bytes[i - 1]))
+    {
+        return skip_single_quoted(bytes, i + 1, true).unwrap_or(bytes.len());
+    }
+    if bytes[i] == b'\'' {
+        return skip_single_quoted(bytes, i, false).unwrap_or(bytes.len());
+    }
+    if bytes[i] == b'"' {
+        return skip_double_quoted(bytes, i);
+    }
+    if bytes[i] == b'$' {
+        if let Some(end) = skip_dollar_quoted(bytes, i) {
+            return end;
+        }
+    }
+    i + 1
+}
+
+fn skip_single_quoted(bytes: &[u8], start: usize, allow_backslash: bool) -> Option<usize> {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if allow_backslash && bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            if bytes.get(i + 1) == Some(&b'\'') {
+                i += 2;
+                continue;
+            }
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_double_quoted(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            if bytes.get(i + 1) == Some(&b'"') {
+                i += 2;
+                continue;
+            }
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn match_dollar_tag(bytes: &[u8], start: usize) -> Option<&[u8]> {
+    if bytes.get(start) != Some(&b'$') {
+        return None;
+    }
+    let mut i = start + 1;
+    if i < bytes.len() && bytes[i] == b'$' {
+        return Some(&bytes[start..=i]);
+    }
+    if i >= bytes.len() || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+        return None;
+    }
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+        i += 1;
+    }
+    (bytes.get(i) == Some(&b'$')).then(|| &bytes[start..=i])
+}
+
+fn skip_dollar_quoted(bytes: &[u8], start: usize) -> Option<usize> {
+    let tag = match_dollar_tag(bytes, start)?;
+    let mut i = start + tag.len();
+    while i + tag.len() <= bytes.len() {
+        if &bytes[i..i + tag.len()] == tag {
+            return Some(i + tag.len());
+        }
+        i += 1;
+    }
+    None
+}
+
+fn match_keyword(bytes: &[u8], start: usize, kw: &[u8]) -> Option<usize> {
+    let end = start + kw.len();
+    if end > bytes.len() || !bytes[start..end].eq_ignore_ascii_case(kw) {
+        return None;
+    }
+    if end < bytes.len() && is_ident_byte(bytes[end]) {
+        return None;
+    }
+    Some(end)
+}
+
+fn skip_optional_language_clause(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = skip_ws_and_comments(bytes, start);
+    let Some(after_kw) = match_keyword(bytes, i, b"LANGUAGE") else {
+        return Some(i);
+    };
+    i = skip_ws_and_comments(bytes, after_kw);
+    if i >= bytes.len() {
+        return None;
+    }
+    if bytes[i] == b'\'' {
+        skip_single_quoted(bytes, i, false)
+    } else if bytes[i] == b'"' {
+        Some(skip_double_quoted(bytes, i))
+    } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+        while i < bytes.len() && is_ident_byte(bytes[i]) {
+            i += 1;
+        }
+        Some(i)
+    } else {
+        None
+    }
+}
+
+fn match_pg_do_stmt(bytes: &[u8], start: usize) -> Option<usize> {
+    let after_do = match_keyword(bytes, start, b"DO")?;
+    let mut i = skip_optional_language_clause(bytes, after_do)?;
+    i = skip_ws_and_comments(bytes, i);
+    if i >= bytes.len() {
+        return None;
+    }
+    i = if bytes[i] == b'$' {
+        skip_dollar_quoted(bytes, i)?
+    } else if bytes[i] == b'\'' {
+        skip_single_quoted(bytes, i, false)?
+    } else {
+        return None;
+    };
+    i = skip_optional_language_clause(bytes, i)?;
+    i = skip_ws_and_comments(bytes, i);
+    if i == bytes.len() {
+        Some(i)
+    } else if bytes[i] == b';' {
+        Some(i + 1)
+    } else {
+        None
+    }
 }
 
 pub(super) fn parse_predicate_norm(dialect: SqlDialectKind, raw: &str) -> Option<String> {
@@ -143,6 +372,11 @@ pub(super) fn index_col_name(ic: &IndexColumn) -> String {
             .unwrap_or_else(|| ic.column.expr.to_string().to_ascii_lowercase()),
         other => other.to_string().to_ascii_lowercase(),
     }
+}
+
+pub(super) fn index_col_order(ic: &IndexColumn) -> (bool, Option<bool>) {
+    let desc = matches!(ic.column.options.sort, Some(OrderBySort::Desc));
+    (desc, ic.column.options.nulls_first)
 }
 
 pub(super) fn unwrap_data_type(dt: &DataType) -> &DataType {

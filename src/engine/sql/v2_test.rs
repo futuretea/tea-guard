@@ -474,3 +474,92 @@ fn review_p1_mysql_drop_fk_and_snapshot_no_action_and_p2_fidelity() {
     let s_diags = run_sql(&s_cfg, &[snap("s/01.sql", "CREATE TEMP TABLE scratch (price DECIMAL(10,2));")], None, "tea-guard.yaml").unwrap();
     assert!(s_diags.is_empty(), "{s_diags:#?}");
 }
+
+#[test]
+fn pg_do_blocks_preserve_line_numbers_and_fail_closed_when_unclosed() {
+    let pg_ok = concat!(
+        "CREATE TABLE events (id BIGINT PRIMARY KEY, payload TEXT NOT NULL);\n",
+        "DO $$\n",
+        "BEGIN\n",
+        "  EXECUTE 'CREATE TABLE events_p0 PARTITION OF events FOR VALUES WITH (MODULUS 2, REMAINDER 0)';\n",
+        "END;\n",
+        "$$;\n",
+        "DO $body$ BEGIN PERFORM 1; END; $body$ LANGUAGE plpgsql;\n",
+        "DO LANGUAGE plpgsql $$ BEGIN PERFORM 2; END; $$;\n",
+        "DO 'BEGIN PERFORM 3; END;';\n",
+        "INSERT INTO events (id, payload) VALUES (1, 'DO $$ literal $$;') ON CONFLICT (id) DO NOTHING;\n",
+        "DELETE FROM events;\n", // line 11 — must preserve exact line number!
+    );
+    let cfg = SqlConfig {
+        dialect: SqlDialectKind::Postgresql,
+        paths: vec!["m/*.sql".into()],
+        forbid_unqualified_dml: true,
+        require_primary_key: true,
+        ..SqlConfig::default()
+    };
+    let diags = run_sql(&cfg, &[snap("m/01.sql", pg_ok)], None, "tea-guard.yaml").unwrap();
+    assert_eq!(diags.len(), 1, "{diags:#?}");
+    assert_eq!(diags[0].rule_id, "sql/unqualified-dml");
+    assert_eq!(diags[0].line, 11, "line number after DO blocks drifted: {diags:#?}");
+
+    // Unclosed DO block must still fail closed with sql/parse-error
+    let unclosed = "CREATE TABLE ok (id INT PRIMARY KEY);\nDO $$ BEGIN PERFORM 1; END;\n";
+    let err_diags = run_sql(&cfg, &[snap("m/02.sql", unclosed)], None, "tea-guard.yaml").unwrap();
+    assert!(err_diags.iter().any(|d| d.rule_id == "sql/parse-error"), "{err_diags:#?}");
+}
+
+#[test]
+fn composite_index_sort_direction_and_nulls_ordering() {
+    let sql = concat!(
+        "CREATE TABLE agent_versions (\n",
+        "  id BIGINT PRIMARY KEY,\n",
+        "  agent_id TEXT NOT NULL,\n",
+        "  version INTEGER NOT NULL\n",
+        ");\n",
+        "CREATE INDEX idx_av_agent ON agent_versions (agent_id);\n",
+        "CREATE UNIQUE INDEX idx_av_unique ON agent_versions (agent_id, version);\n",
+        "CREATE INDEX idx_av_mixed_desc ON agent_versions (agent_id, version DESC);\n",
+        "CREATE INDEX idx_av_mirror_desc ON agent_versions (agent_id DESC, version DESC);\n",
+        "CREATE INDEX idx_av_nulls_first ON agent_versions (agent_id, version NULLS FIRST);\n",
+    );
+    let snap_sql = concat!(
+        "CREATE TABLE agent_versions (id BIGINT PRIMARY KEY, agent_id TEXT NOT NULL, version INTEGER NOT NULL);\n",
+        "CREATE INDEX idx_av_agent ON agent_versions (agent_id);\n",
+        "CREATE UNIQUE INDEX idx_av_unique ON agent_versions (agent_id, version);\n",
+        "CREATE INDEX idx_av_mixed_desc ON agent_versions (agent_id, version);\n",
+        "CREATE INDEX idx_av_mirror_desc ON agent_versions (agent_id DESC, version DESC);\n",
+        "CREATE INDEX idx_av_nulls_first ON agent_versions (agent_id, version NULLS FIRST);\n",
+    );
+    let cfg = SqlConfig {
+        dialect: SqlDialectKind::Postgresql,
+        paths: vec!["db/*.sql".into()],
+        forbid_redundant_indexes: true,
+        schema_snapshot: Some("db/schema.sql".into()),
+        ..SqlConfig::default()
+    };
+    let diags = run_sql(
+        &cfg,
+        &[snap("db/01.sql", sql), snap("db/schema.sql", snap_sql)],
+        None,
+        "tea-guard.yaml",
+    )
+    .unwrap();
+    let red: Vec<&str> = diags
+        .iter()
+        .filter(|d| d.rule_id == "sql/redundant-index")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(red.len(), 2, "{red:#?}");
+    assert!(red.iter().any(|m| m.contains("idx_av_agent")));
+    assert!(red.iter().any(|m| m.contains("idx_av_mirror_desc")));
+    // Mixed direction and NULLS FIRST must NOT be flagged as redundant
+    assert!(!red.iter().any(|m| m.contains("idx_av_mixed_desc")));
+    assert!(!red.iter().any(|m| m.contains("idx_av_nulls_first")));
+    // Snapshot drift catches missing DESC on idx_av_mixed_desc
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule_id == "sql/schema-drift" && d.message.contains("version DESC")),
+        "{diags:#?}"
+    );
+}

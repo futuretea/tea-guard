@@ -1,11 +1,11 @@
-use super::ast_util::{index_col_name, non_zero_line, normalize_data_type};
+use super::ast_util::{index_col_name, index_col_order, non_zero_line, normalize_data_type};
 use super::catalog::{
     build_fk_state, insert_column, parse_column_option_flags, recompute_primary_key_state,
-    IndexState, TableState,
+    IndexColOrder, IndexState, TableState,
 };
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, ColumnOption, ConstraintUsingIndex, DataType, Ident,
-    Spanned, TableConstraint,
+    IndexColumn, Spanned, TableConstraint,
 };
 
 pub(super) fn apply_alter_op(
@@ -89,6 +89,7 @@ fn update_mysql_column(
         table.indexes.push(IndexState {
             name: None,
             columns: vec![key.clone()],
+            col_orders: vec![IndexColOrder::default()],
             include: Vec::new(),
             method: None,
             unique: true,
@@ -103,6 +104,7 @@ fn update_mysql_column(
         table.indexes.push(IndexState {
             name: None,
             columns: vec![key],
+            col_orders: vec![IndexColOrder::default()],
             include: Vec::new(),
             method: None,
             unique: true,
@@ -205,21 +207,35 @@ fn rename_column(table: &mut TableState, old: &Ident, new: &Ident) {
     }
 }
 
+fn extract_index_cols(cols: &[IndexColumn]) -> (Vec<String>, Vec<IndexColOrder>) {
+    let names = cols.iter().map(index_col_name).collect();
+    let orders = cols
+        .iter()
+        .map(|ic| {
+            let (desc, nulls_first) = index_col_order(ic);
+            IndexColOrder { desc, nulls_first }
+        })
+        .collect();
+    (names, orders)
+}
+
 fn push_simple_index(
     table: &mut TableState,
     name: Option<String>,
-    columns: Vec<String>,
+    cols_and_orders: (Vec<String>, Vec<IndexColOrder>),
     method: Option<String>,
     unique: bool,
     from_pk: bool,
     loc: (&str, usize),
 ) {
+    let (columns, col_orders) = cols_and_orders;
     if columns.is_empty() {
         return;
     }
     table.indexes.push(IndexState {
         name,
         columns,
+        col_orders,
         include: Vec::new(),
         method,
         unique,
@@ -239,13 +255,13 @@ pub(super) fn apply_table_constraint(
 ) {
     match constraint {
         TableConstraint::PrimaryKey(pk) => {
-            let cols: Vec<String> = pk.columns.iter().map(index_col_name).collect();
+            let cols = extract_index_cols(&pk.columns);
             let name = pk.name.as_ref().map(|i| i.value.to_ascii_lowercase());
             push_simple_index(table, name, cols, None, true, true, (file, line));
             recompute_primary_key_state(table);
         }
         TableConstraint::Unique(uq) => {
-            let cols: Vec<String> = uq.columns.iter().map(index_col_name).collect();
+            let cols = extract_index_cols(&uq.columns);
             let name = uq
                 .name
                 .as_ref()
@@ -254,7 +270,7 @@ pub(super) fn apply_table_constraint(
             push_simple_index(table, name, cols, None, true, false, (file, line));
         }
         TableConstraint::Index(idx) => {
-            let cols: Vec<String> = idx.columns.iter().map(index_col_name).collect();
+            let cols = extract_index_cols(&idx.columns);
             let name = idx.name.as_ref().map(|i| i.value.to_ascii_lowercase());
             let method = idx
                 .index_type

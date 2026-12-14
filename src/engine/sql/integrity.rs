@@ -1,5 +1,5 @@
 use super::ast_util::{canonical_table_str, clean_ident_str};
-use super::catalog::{ForeignKeyState, IndexState, SchemaCatalog, TableState};
+use super::catalog::{ForeignKeyState, IndexColOrder, IndexState, SchemaCatalog, TableState};
 use crate::config::{SqlConfig, SqlMultiTenantConfig};
 use crate::model::{Diagnostic, EngineKind};
 use sqlparser::ast::ReferentialAction;
@@ -202,30 +202,57 @@ fn check_table_cascade_delete(table: &TableState, cfg: &SqlConfig, diags: &mut V
     }
 }
 
+fn nulls_are_opposite(a: Option<bool>, b: Option<bool>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x != y,
+        _ => false,
+    }
+}
+
+fn orders_compatible(a: &[IndexColOrder], b_prefix: &[IndexColOrder]) -> bool {
+    if a.len() != b_prefix.len() {
+        return false;
+    }
+    if a == b_prefix {
+        return true;
+    }
+    a.iter()
+        .zip(b_prefix.iter())
+        .all(|(oa, ob)| oa.desc != ob.desc && nulls_are_opposite(oa.nulls_first, ob.nulls_first))
+}
+
+fn is_prefix_covered(idx_a: &IndexState, idx_b: &IndexState) -> bool {
+    if idx_a.predicate_norm != idx_b.predicate_norm || idx_a.method != idx_b.method {
+        return false;
+    }
+    if idx_b.columns.len() < idx_a.columns.len() || !idx_b.columns.starts_with(&idx_a.columns) {
+        return false;
+    }
+    if !orders_compatible(&idx_a.col_orders, &idx_b.col_orders[..idx_a.columns.len()]) {
+        return false;
+    }
+    idx_a
+        .include
+        .iter()
+        .all(|c| idx_b.columns.contains(c) || idx_b.include.contains(c))
+}
+
 fn is_redundant_against(
     idx_a: &IndexState,
     pos_a: usize,
     idx_b: &IndexState,
     pos_b: usize,
 ) -> bool {
-    if idx_a.predicate_norm != idx_b.predicate_norm || idx_a.method != idx_b.method {
+    if !is_prefix_covered(idx_a, idx_b) {
         return false;
     }
-    let include_covered = idx_a
-        .include
-        .iter()
-        .all(|c| idx_b.columns.contains(c) || idx_b.include.contains(c));
-    if !include_covered {
-        return false;
-    }
+    let same_len = idx_b.columns.len() == idx_a.columns.len();
     if !idx_a.unique {
-        let strictly_wider =
-            idx_b.columns.len() > idx_a.columns.len() && idx_b.columns.starts_with(&idx_a.columns);
-        let exact_dup = idx_b.columns == idx_a.columns && (idx_b.unique || pos_b < pos_a);
-        return strictly_wider || exact_dup;
+        return !same_len || idx_b.unique || pos_b < pos_a;
     }
-    idx_b.unique
-        && idx_b.columns == idx_a.columns
+    same_len
+        && idx_b.unique
         && (idx_b.from_primary_key || (!idx_a.from_primary_key && pos_b < pos_a))
 }
 
