@@ -485,6 +485,7 @@ pub struct EffectiveConfig {
     pub docs: DocsConfig,
     pub co_change: Vec<CoChangeRule>,
     pub openapi: super::openapi::OpenApiConfig,
+    pub sql: super::sql::SqlConfig,
     pub radar: RadarConfig,
 }
 

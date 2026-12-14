@@ -63,6 +63,7 @@ pub enum EngineKind {
     CoChange,
     #[serde(rename = "openapi")]
     OpenApi,
+    Sql,
     Plugin,
     Radar,
     Meta,
@@ -78,6 +79,7 @@ impl fmt::Display for EngineKind {
             EngineKind::Docs => write!(f, "docs"),
             EngineKind::CoChange => write!(f, "co-change"),
             EngineKind::OpenApi => write!(f, "openapi"),
+            EngineKind::Sql => write!(f, "sql"),
             EngineKind::Plugin => write!(f, "plugin"),
             EngineKind::Radar => write!(f, "radar"),
             EngineKind::Meta => write!(f, "meta"),

@@ -273,3 +273,97 @@ fn openapi_contract_engine_enforces_groups_refs_and_reports_zombie_globs() {
     let bad = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--all"]);
     assert_eq!(bad.status.code(), Some(2));
 }
+
+#[test]
+fn sql_static_ddl_engine_enforces_diff_migration_safety_and_schema_index_contracts() {
+    let repo = common::init_git_repo();
+    let cfg_dir = TempDir::new().unwrap();
+
+    fs::create_dir_all(repo.path().join("migrations")).unwrap();
+    fs::write(
+        repo.path().join("tea-guard.yaml"),
+        concat!(
+            "version: 1\n",
+            "extends_defaults: false\n",
+            "sql:\n",
+            "  dialect: postgresql\n",
+            "  paths: [\"migrations/**/*.sql\"]\n",
+            "  forbid_destructive_ddl: true\n",
+            "  forbid_unqualified_dml: true\n",
+            "  require_if_not_exists: true\n",
+            "  require_primary_key: true\n",
+            "  require_table_comment: true\n",
+            "  required_indexes:\n",
+            "    - table: orders\n",
+            "      columns: [\"tenant_id\", \"created_at\"]\n",
+            "      leading_only: true\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("migrations/V001__init.sql"),
+        concat!(
+            "CREATE TABLE orders (\n",
+            "  id BIGINT PRIMARY KEY,\n",
+            "  tenant_id BIGINT NOT NULL,\n",
+            "  created_at TIMESTAMPTZ NOT NULL\n",
+            ");\n",
+            "CREATE INDEX idx_orders_tenant ON orders (tenant_id, created_at, id);\n",
+            "COMMENT ON TABLE orders IS 'Orders table';\n",
+        ),
+    )
+    .unwrap();
+    common::git_commit_all(repo.path(), "init migration");
+
+    // In diff mode with clean tree: V001 missing IF NOT EXISTS is legacy (untouched) and schema/indexes are valid -> exit 0
+    let clean = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--format", "json"]);
+    assert_eq!(
+        clean.status.code(),
+        Some(0),
+        "stdout: {}",
+        String::from_utf8_lossy(&clean.stdout)
+    );
+
+    // Add V002 dropping the index and doing an unqualified UPDATE
+    fs::write(
+        repo.path().join("migrations/V002__bad.sql"),
+        concat!(
+            "DROP INDEX idx_orders_tenant;\n",
+            "UPDATE orders SET tenant_id = 1;\n",
+            "TRUNCATE TABLE orders;\n",
+        ),
+    )
+    .unwrap();
+
+    let failed = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--format", "json"]);
+    assert_eq!(failed.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert!(
+        json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["engine"].as_str() == Some("sql")),
+        "expected engine=='sql', got {:?}",
+        json["diagnostics"]
+    );
+    let rules: Vec<&str> = json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["rule_id"].as_str().unwrap())
+        .collect();
+    for expected in ["sql/unqualified-dml", "sql/destructive-ddl", "sql/missing-index"] {
+        assert!(rules.contains(&expected), "missing {expected} in {rules:?}");
+    }
+    assert!(!rules.contains(&"sql/missing-if-not-exists"), "untouched V001 must not trigger in diff mode");
+
+    // Invalid empty columns in required_indexes fails with exit code 2
+    fs::write(
+        repo.path().join("tea-guard.yaml"),
+        "version: 1\nsql:\n  paths: [\"migrations/**/*.sql\"]\n  required_indexes:\n    - table: orders\n      columns: []\n",
+    )
+    .unwrap();
+    let bad_cfg = common::run_cli(repo.path(), cfg_dir.path(), &["check"]);
+    assert_eq!(bad_cfg.status.code(), Some(2));
+}

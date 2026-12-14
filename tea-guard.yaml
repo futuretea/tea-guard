@@ -35,6 +35,7 @@ graph:
             - "src/engine/plugin/**"
             - "src/engine/radar/**"
             - "src/engine/size/**"
+            - "src/engine/sql/**"
             - "src/engine/structure/**"
           allow_same_layer: false
           can_import: ["model", "src/config/**", "lang"]
@@ -55,6 +56,7 @@ graph:
         - "src/engine/plugin/**"
         - "src/engine/radar/**"
         - "src/engine/size/**"
+        - "src/engine/sql/**"
         - "src/engine/structure/**"
       to:
         - "src/fs/**"
@@ -108,6 +110,7 @@ pattern:
         - "src/engine/graph/**"
         - "src/engine/openapi/**"
         - "src/engine/size/**"
+        - "src/engine/sql/**"
         - "src/engine/pattern/**"
         - "src/engine/radar/**"
         - "src/engine/structure/**"

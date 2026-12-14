@@ -6,4 +6,5 @@ pub mod pattern;
 pub mod plugin;
 pub mod radar;
 pub mod size;
+pub mod sql;
 pub mod structure;

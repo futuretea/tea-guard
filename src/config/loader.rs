@@ -1,4 +1,5 @@
 use super::openapi::{validate_openapi, OpenApiConfig};
+use super::sql::{validate_sql, SqlConfig};
 use super::types::{
     default_true, CoChangeRule, CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule,
     GraphConfig, LanguagesConfig, NoCyclesRule, PatternConfig, PatternRule, PluginConfig,
@@ -61,6 +62,8 @@ struct RawConfig {
     #[serde(default)]
     openapi: OpenApiConfig,
     #[serde(default)]
+    sql: SqlConfig,
+    #[serde(default)]
     radar: RadarConfig,
 }
 
@@ -98,6 +101,7 @@ pub fn default_config() -> EffectiveConfig {
         docs: DocsConfig::default(),
         co_change: Vec::new(),
         openapi: OpenApiConfig::default(),
+        sql: SqlConfig::default(),
         radar: RadarConfig::default(),
     }
 }
@@ -153,6 +157,7 @@ pub fn parse_config_str(
     validate_docs(&raw.docs)?;
     validate_co_change(&raw.co_change)?;
     validate_openapi(&raw.openapi)?;
+    validate_sql(&raw.sql)?;
     validate_radar(&raw.radar)?;
     validate_plugins(&raw.plugins)?;
 
@@ -173,6 +178,7 @@ pub fn parse_config_str(
         docs: raw.docs,
         co_change: raw.co_change,
         openapi: raw.openapi,
+        sql: raw.sql,
         radar: raw.radar,
     })
 }
