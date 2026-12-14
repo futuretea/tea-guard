@@ -1,7 +1,8 @@
-use super::catalog::{
-    canonical_table_str, display_object_name, non_zero_line, stmt_start_line, IndexState,
-    SchemaCatalog,
+use super::ast_util::{
+    canonical_table_str, clean_ident_str, display_object_name, non_zero_line, parse_predicate_norm,
+    stmt_start_line,
 };
+use super::catalog::{IndexState, SchemaCatalog};
 use crate::config::{SqlConfig, SqlRequiredIndex};
 use crate::model::{Diagnostic, EngineKind};
 use sqlparser::ast::{AlterTableOperation, ObjectType, SetExpr, Spanned, Statement};
@@ -270,13 +271,18 @@ fn check_required_indexes(
 ) {
     for req in &cfg.required_indexes {
         let tkey = canonical_table_str(&req.table);
-        let want: Vec<String> = req
-            .columns
-            .iter()
-            .map(|c| c.trim().trim_matches(['"', '`', '[', ']']).to_ascii_lowercase())
-            .collect();
+        let want: Vec<String> = req.columns.iter().map(|c| clean_ident_str(c)).collect();
+        let want_pred = req
+            .where_clause
+            .as_deref()
+            .and_then(|raw| parse_predicate_norm(cfg.dialect, raw));
         let kind_label = if req.unique { "unique index" } else { "index" };
         let mode_label = if req.leading_only { "leading columns" } else { "columns" };
+        let where_suffix = req
+            .where_clause
+            .as_deref()
+            .map(|w| format!(" WHERE {w}"))
+            .unwrap_or_default();
 
         let Some(table) = catalog.tables.get(&tkey) else {
             diags.push(
@@ -287,7 +293,7 @@ fn check_required_indexes(
                     config_file,
                     0,
                     format!(
-                        "Required {kind_label} on '{}({})' ({mode_label}) cannot be satisfied because table '{}' is not defined in scanned SQL files",
+                        "Required {kind_label} on '{}({}){where_suffix}' ({mode_label}) cannot be satisfied because table '{}' is not defined in scanned SQL files",
                         req.table,
                         req.columns.join(", "),
                         req.table
@@ -298,7 +304,11 @@ fn check_required_indexes(
             continue;
         };
 
-        if !table.indexes.iter().any(|idx| index_satisfies(idx, req, &want)) {
+        if !table
+            .indexes
+            .iter()
+            .any(|idx| index_satisfies(idx, req, &want, want_pred.as_deref()))
+        {
             diags.push(
                 Diagnostic::new(
                     "sql/missing-index",
@@ -307,13 +317,13 @@ fn check_required_indexes(
                     &table.defined_file,
                     table.defined_line,
                     format!(
-                        "Table '{}' is missing required {kind_label} on ({}) ({mode_label})",
+                        "Table '{}' is missing required {kind_label} on ({}){where_suffix} ({mode_label})",
                         table.display_name,
                         req.columns.join(", ")
                     ),
                 )
                 .with_hint(format!(
-                    "Add a {} covering ({}) to table '{}'.",
+                    "Add a {} covering ({}){where_suffix} to table '{}'.",
                     kind_label,
                     req.columns.join(", "),
                     table.display_name
@@ -323,9 +333,23 @@ fn check_required_indexes(
     }
 }
 
-fn index_satisfies(idx: &IndexState, req: &SqlRequiredIndex, want: &[String]) -> bool {
-    if idx.is_partial {
-        return false;
+fn index_satisfies(
+    idx: &IndexState,
+    req: &SqlRequiredIndex,
+    want: &[String],
+    want_pred: Option<&str>,
+) -> bool {
+    match want_pred {
+        Some(expected) => {
+            if idx.predicate_norm.as_deref() != Some(expected) {
+                return false;
+            }
+        }
+        None => {
+            if idx.is_partial {
+                return false;
+            }
+        }
     }
     if req.unique && !idx.unique {
         return false;

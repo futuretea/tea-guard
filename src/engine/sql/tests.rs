@@ -53,18 +53,21 @@ fn postgres_replay_enforces_statement_rules_schema_invariants_and_index_contract
                 columns: vec!["tenant_id".into(), "code".into()],
                 unique: true,
                 leading_only: false,
+                where_clause: None,
             },
             SqlRequiredIndex {
                 table: "orders".into(),
                 columns: vec!["tenant_id".into(), "id".into()],
                 unique: false,
                 leading_only: true,
+                where_clause: None,
             },
             SqlRequiredIndex {
                 table: "orders".into(),
                 columns: vec!["status".into()],
                 unique: false,
                 leading_only: false,
+                where_clause: None,
             },
         ],
         ..SqlConfig::default()
@@ -130,6 +133,7 @@ ALTER TABLE users DROP COLUMN email;
             columns: vec!["email".into()],
             unique: true,
             leading_only: false,
+            where_clause: None,
         }],
         ..SqlConfig::default()
     };
@@ -202,18 +206,21 @@ fn sql_p1_regressions_spans_schemas_partial_indexes_pk_cleanup_temp_tables_and_c
                 columns: vec!["tenant_id".into()],
                 unique: false,
                 leading_only: false,
+                where_clause: None,
             },
             SqlRequiredIndex {
                 table: "app.orders_v2".into(),
                 columns: vec!["tenant_id".into(), "code".into()],
                 unique: true,
                 leading_only: false,
+                where_clause: None,
             },
             SqlRequiredIndex {
                 table: "public.orders".into(),
                 columns: vec!["tenant_id".into()],
                 unique: false,
                 leading_only: false,
+                where_clause: None,
             },
         ],
         ..SqlConfig::default()
@@ -260,6 +267,7 @@ fn mysql_modify_and_change_column_update_nullability_comment_and_indexes() {
             columns: vec!["item_code".into()],
             unique: false,
             leading_only: false,
+            where_clause: None,
         }],
         ..SqlConfig::default()
     };

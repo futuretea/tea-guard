@@ -1,8 +1,12 @@
+use super::ast_util::{index_col_name, non_zero_line, normalize_data_type};
 use super::catalog::{
-    apply_table_constraint, insert_column, non_zero_line, parse_column_option_flags,
-    recompute_primary_key_state, IndexState, TableState,
+    build_fk_state, insert_column, parse_column_option_flags, recompute_primary_key_state,
+    IndexState, TableState,
 };
-use sqlparser::ast::{AlterColumnOperation, AlterTableOperation, ColumnOption, Ident, Spanned};
+use sqlparser::ast::{
+    AlterColumnOperation, AlterTableOperation, ColumnOption, ConstraintUsingIndex, DataType, Ident,
+    Spanned, TableConstraint,
+};
 
 pub(super) fn apply_alter_op(
     table: &mut TableState,
@@ -23,7 +27,7 @@ pub(super) fn apply_alter_op(
             }
         }
         AlterTableOperation::AddConstraint { constraint, .. } => {
-            apply_table_constraint(table, constraint);
+            apply_table_constraint(table, file, line, constraint);
         }
         AlterTableOperation::DropColumn { column_names, .. } => drop_columns(table, column_names),
         AlterTableOperation::RenameColumn {
@@ -31,19 +35,24 @@ pub(super) fn apply_alter_op(
             new_column_name,
         } => rename_column(table, old_column_name, new_column_name),
         AlterTableOperation::ModifyColumn {
-            col_name, options, ..
-        } => update_mysql_column(table, col_name, col_name, options, file, line),
+            col_name,
+            data_type,
+            options,
+            ..
+        } => update_mysql_column(table, col_name, col_name, data_type, options, file, line),
         AlterTableOperation::ChangeColumn {
             old_name,
             new_name,
+            data_type,
             options,
             ..
-        } => update_mysql_column(table, old_name, new_name, options, file, line),
+        } => update_mysql_column(table, old_name, new_name, data_type, options, file, line),
         AlterTableOperation::AlterColumn { column_name, op } => {
             apply_alter_column(table, column_name, op);
         }
         AlterTableOperation::DropPrimaryKey { .. } => drop_primary_key(table),
         AlterTableOperation::DropConstraint { name, .. } => drop_constraint(table, name),
+        AlterTableOperation::DropForeignKey { name, .. } => drop_foreign_key(table, name),
         AlterTableOperation::DropIndex { name } => drop_table_index(table, name),
         _ => {}
     }
@@ -53,6 +62,7 @@ fn update_mysql_column(
     table: &mut TableState,
     old_name: &Ident,
     new_name: &Ident,
+    data_type: &DataType,
     options: &[ColumnOption],
     file: &str,
     line: usize,
@@ -61,43 +71,68 @@ fn update_mysql_column(
         rename_column(table, old_name, new_name);
     }
     let key = new_name.value.to_ascii_lowercase();
-    let (explicit_null, is_pk, is_unique, has_comment) = parse_column_option_flags(options);
+    let flags = parse_column_option_flags(options);
     if let Some(col) = table.columns.get_mut(&key) {
         col.display_name = new_name.value.clone();
-        col.explicit_nullability = explicit_null || col.is_primary_key;
-        col.has_comment = has_comment;
+        col.explicit_nullability = flags.explicit_nullability || col.is_primary_key;
+        col.is_nullable = if col.is_primary_key || flags.is_primary_key {
+            Some(false)
+        } else {
+            flags.is_nullable
+        };
+        col.has_comment = flags.has_comment;
+        col.data_type_norm = normalize_data_type(data_type);
         col.defined_file = file.to_string();
         col.defined_line = line;
     }
-    if is_pk {
+    if flags.is_primary_key {
         table.indexes.push(IndexState {
             name: None,
             columns: vec![key.clone()],
+            include: Vec::new(),
+            method: None,
             unique: true,
             is_partial: false,
+            predicate_norm: None,
             from_primary_key: true,
+            defined_file: file.to_string(),
+            defined_line: line,
         });
         recompute_primary_key_state(table);
-    } else if is_unique {
+    } else if flags.is_unique {
         table.indexes.push(IndexState {
             name: None,
             columns: vec![key],
+            include: Vec::new(),
+            method: None,
             unique: true,
             is_partial: false,
+            predicate_norm: None,
             from_primary_key: false,
+            defined_file: file.to_string(),
+            defined_line: line,
         });
     }
 }
 
 fn apply_alter_column(table: &mut TableState, column_name: &Ident, op: &AlterColumnOperation) {
     let key = column_name.value.to_ascii_lowercase();
-    if let Some(col) = table.columns.get_mut(&key) {
-        if matches!(
-            op,
-            AlterColumnOperation::SetNotNull | AlterColumnOperation::DropNotNull
-        ) {
+    let Some(col) = table.columns.get_mut(&key) else {
+        return;
+    };
+    match op {
+        AlterColumnOperation::SetNotNull => {
             col.explicit_nullability = true;
+            col.is_nullable = Some(false);
         }
+        AlterColumnOperation::DropNotNull => {
+            col.explicit_nullability = true;
+            col.is_nullable = Some(true);
+        }
+        AlterColumnOperation::SetDataType { data_type, .. } => {
+            col.data_type_norm = normalize_data_type(data_type);
+        }
+        _ => {}
     }
 }
 
@@ -111,7 +146,17 @@ fn drop_constraint(table: &mut TableState, name: &Ident) {
     table
         .indexes
         .retain(|i| i.name.as_deref() != Some(cname.as_str()));
+    table
+        .foreign_keys
+        .retain(|fk| fk.name.as_deref() != Some(cname.as_str()));
     recompute_primary_key_state(table);
+}
+
+fn drop_foreign_key(table: &mut TableState, name: &Ident) {
+    let fname = name.value.to_ascii_lowercase();
+    table
+        .foreign_keys
+        .retain(|fk| fk.name.as_deref() != Some(fname.as_str()));
 }
 
 fn drop_table_index(table: &mut TableState, name: &Ident) {
@@ -131,6 +176,9 @@ fn drop_columns(table: &mut TableState, names: &[Ident]) {
     table
         .indexes
         .retain(|i| !i.columns.iter().any(|c| dropped.contains(c)));
+    table
+        .foreign_keys
+        .retain(|fk| !fk.columns.iter().any(|c| dropped.contains(c)));
     recompute_primary_key_state(table);
 }
 
@@ -147,5 +195,113 @@ fn rename_column(table: &mut TableState, old: &Ident, new: &Ident) {
                 *c = new_key.clone();
             }
         }
+    }
+    for fk in &mut table.foreign_keys {
+        for c in &mut fk.columns {
+            if c == &old_key {
+                *c = new_key.clone();
+            }
+        }
+    }
+}
+
+fn push_simple_index(
+    table: &mut TableState,
+    name: Option<String>,
+    columns: Vec<String>,
+    method: Option<String>,
+    unique: bool,
+    from_pk: bool,
+    loc: (&str, usize),
+) {
+    if columns.is_empty() {
+        return;
+    }
+    table.indexes.push(IndexState {
+        name,
+        columns,
+        include: Vec::new(),
+        method,
+        unique,
+        is_partial: false,
+        predicate_norm: None,
+        from_primary_key: from_pk,
+        defined_file: loc.0.to_string(),
+        defined_line: loc.1,
+    });
+}
+
+pub(super) fn apply_table_constraint(
+    table: &mut TableState,
+    file: &str,
+    line: usize,
+    constraint: &TableConstraint,
+) {
+    match constraint {
+        TableConstraint::PrimaryKey(pk) => {
+            let cols: Vec<String> = pk.columns.iter().map(index_col_name).collect();
+            let name = pk.name.as_ref().map(|i| i.value.to_ascii_lowercase());
+            push_simple_index(table, name, cols, None, true, true, (file, line));
+            recompute_primary_key_state(table);
+        }
+        TableConstraint::Unique(uq) => {
+            let cols: Vec<String> = uq.columns.iter().map(index_col_name).collect();
+            let name = uq
+                .name
+                .as_ref()
+                .or(uq.index_name.as_ref())
+                .map(|i| i.value.to_ascii_lowercase());
+            push_simple_index(table, name, cols, None, true, false, (file, line));
+        }
+        TableConstraint::Index(idx) => {
+            let cols: Vec<String> = idx.columns.iter().map(index_col_name).collect();
+            let name = idx.name.as_ref().map(|i| i.value.to_ascii_lowercase());
+            let method = idx
+                .index_type
+                .as_ref()
+                .map(|u| u.to_string().to_ascii_lowercase())
+                .filter(|m| m != "btree");
+            push_simple_index(table, name, cols, method, false, false, (file, line));
+        }
+        TableConstraint::PrimaryKeyUsingIndex(u) => promote_using_index(table, u, true),
+        TableConstraint::UniqueUsingIndex(u) => promote_using_index(table, u, false),
+        TableConstraint::ForeignKey(fk) => {
+            let cols: Vec<String> = fk
+                .columns
+                .iter()
+                .map(|c| c.value.to_ascii_lowercase())
+                .collect();
+            if !cols.is_empty() {
+                table
+                    .foreign_keys
+                    .push(build_fk_state(cols, fk, None, file, line));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn promote_using_index(table: &mut TableState, using_idx: &ConstraintUsingIndex, as_pk: bool) {
+    let target = using_idx.index_name.value.to_ascii_lowercase();
+    let new_name = using_idx
+        .name
+        .as_ref()
+        .map(|i| i.value.to_ascii_lowercase());
+    for idx in &mut table.indexes {
+        let matches = idx.name.as_deref().is_some_and(|n| {
+            n == target || n.rsplit_once('.').map(|(_, bare)| bare) == Some(target.as_str())
+        });
+        if matches {
+            idx.unique = true;
+            if as_pk {
+                idx.from_primary_key = true;
+            }
+            if let Some(cname) = &new_name {
+                idx.name = Some(cname.clone());
+            }
+        }
+    }
+    if as_pk {
+        recompute_primary_key_state(table);
     }
 }

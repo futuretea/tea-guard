@@ -10,7 +10,7 @@ pub use loader::{
     default_config, load_config, parse_config_str, resolve_confined_file, resolve_confined_rel_path,
 };
 pub use openapi::{OpenApiConfig, OpenApiGroupConfig};
-pub use sql::{SqlConfig, SqlDialectKind, SqlRequiredIndex};
+pub use sql::{SqlConfig, SqlDialectKind, SqlMultiTenantConfig, SqlRequiredIndex};
 pub use types::*;
 
 #[cfg(test)]
