@@ -1,6 +1,6 @@
 {
   "name": "@futuretea/tea-guard",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Cross-language repository entropy control and architecture gate CLI",
   "license": "Apache-2.0",
   "repository": {
@@ -35,10 +35,10 @@
     "access": "public"
   },
   "optionalDependencies": {
-    "@futuretea/tea-guard-darwin-arm64": "0.6.0",
-    "@futuretea/tea-guard-darwin-x64": "0.6.0",
-    "@futuretea/tea-guard-linux-x64-gnu": "0.6.0",
-    "@futuretea/tea-guard-linux-arm64-gnu": "0.6.0",
-    "@futuretea/tea-guard-win32-x64-msvc": "0.6.0"
+    "@futuretea/tea-guard-darwin-arm64": "0.7.0",
+    "@futuretea/tea-guard-darwin-x64": "0.7.0",
+    "@futuretea/tea-guard-linux-x64-gnu": "0.7.0",
+    "@futuretea/tea-guard-linux-arm64-gnu": "0.7.0",
+    "@futuretea/tea-guard-win32-x64-msvc": "0.7.0"
   }
 }

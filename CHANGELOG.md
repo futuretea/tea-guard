@@ -4,6 +4,27 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
+## [0.7.0] - 2026-12-14
+
+### Added
+- **Pure-static OpenAPI 3.0/3.1 contract gate (`openapi`)**: validates JSON/YAML OpenAPI specs with confined local `$ref` resolution and cycle detection, multi-group route overlap and security enforcement, `operationId`, closed `allowed_tags`, explicit response `required`/`nullable`, enum query/sort parameters, response envelopes, and remote `$ref` bans.
+- **Pure-static SQL DDL & migration contract gate (`sql`)**: replays SQL migrations across `generic`, `postgresql`, `mysql`, and `sqlite` dialects with zero live DB connection:
+  - Presets `safe` (deterministic static bugs) and dialect-aware `recommended` with per-flag overrides.
+  - Statement & schema guards (`forbid_destructive_ddl`, `forbid_unqualified_dml`, `require_if_not_exists`, `require_primary_key`, `require_explicit_nullability`, table/column comments, `required_indexes` with `unique`/`leading_only`/`where_clause`).
+  - Relation, index & tenant integrity (`check_foreign_key_integrity`, `require_foreign_key_index`, `forbid_cascade_delete`, `forbid_redundant_indexes` respecting composite `DESC`/`NULLS` ordering, `forbid_fk_cycles`, `forbid_check_constraints`, `forbid_composite_foreign_keys`, `forbid_foreign_keys_on`, `multi_tenant`).
+  - Migration discipline, dialect online DDL & static snapshot drift (`forbid_modify_existing_migrations`, `forbid_duplicate_migration_versions`, `check_transaction_safety`, PostgreSQL `DO $$ ... $$;` tolerance, `require_concurrent_index`, `require_lock_timeout`, `require_not_valid_constraints`, `forbid_table_rewrite_ddl`, MySQL `require_utf8mb4`, SQLite `require_strict_tables`, `forbid_float_types`, `require_timestamptz`, and AST-level `schema_snapshot` diffing).
+- **Layer 2 Team Governance Foundation**:
+  - **Deterministic fingerprints & SARIF deduplication**: line-number-independent `tg1:<24hex>` diagnostic fingerprints (with diff-priority occurrence disambiguation preventing duplicate-sibling bypasses) emitted in JSON and SARIF 2.1.0 `partialFingerprints`.
+  - **Governed external baseline (`baseline` & `tea-guard check --write-baseline`)**: repository-confined YAML baseline supporting stale/duplicate/metadata (`require_reason`, `require_owner`) enforcement while preserving human annotations on refresh.
+  - **Anti-fake-green controls (`governance.on_empty_rule` & `tea-guard test`)**: detects rules matching 0 repository files and provides a pure-static, in-process `pass/` + `fail/` rule & baseline fixture runner (never executing external plugins).
+  - **Offline config inheritance (`extends`) & tamper-resistant `locked` rules**: repository-confined multi-parent/diamond `extends` with single-read `sha256` verification and `config_digest` attribution, plus monotonic `locked` policies blocking child `disable`, overrides, severity downgrades, guard relaxations, override-precedence shadowing, and runtime inline-ignore/baseline bypasses (`forbid_inline_ignore`, `forbid_baseline`, `forbid_global_exclude`).
+- **CI output formats & smarter `tea-guard init`**: added `--format github` (GitHub Actions workflow annotations) and `--format sarif` (SARIF 2.1.0); `tea-guard init` now auto-detects SQL migrations/dialects/presets and OpenAPI 3.x specs.
+- **CST-masked & multiline `pattern` regex**: added `mask_comments_and_strings: true` (preserving original line numbers across 13 Tree-sitter languages) and linear-time `multiline: true` matching.
+
+### Changed
+- **JVM source-level import hardening**: external wildcard imports emit external edges, same-package references are handled accurately, and high-confidence inline fully-qualified annotations/types are extracted.
+- **Plugin trust hardening**: repo-relative `v2` SHA-256 content fingerprints, Git common-dir scoping across worktrees, and pinned CI allowlisting via `--trust-plugin <id>=<sha256>` / `TEA_GUARD_TRUSTED_PLUGINS`.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added

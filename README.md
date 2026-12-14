@@ -65,6 +65,9 @@ tea-guard init
 # Run read-only entropy report (always exits 0 when config is valid)
 tea-guard report --format human
 
+# Run pure-static pass/fail self-verification fixtures for configured rules
+tea-guard test
+
 # Authorize configured external plugins for the current repository
 tea-guard trust
 ```
@@ -130,7 +133,8 @@ size:
 
 | Command | Purpose |
 |---------|---------|
-| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | Enforce rules. Defaults to `--diff HEAD` in Git repos with commits; falls back to `--all` with a note if no Git commits exist. Supports GitHub Actions inline annotations (`github`) and SARIF 2.1.0 (`sarif`). |
+| `tea-guard check [--diff <rev> \| --all] [--write-baseline] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | Enforce rules. Defaults to `--diff HEAD` in Git repos with commits; falls back to `--all` with a note if no Git commits exist. Supports GitHub Actions inline annotations (`github`), SARIF 2.1.0 with `partialFingerprints` (`sarif`), JSON attribution (`config_digest`), and `--write-baseline` to snapshot/refresh the configured external baseline. |
+| `tea-guard test [--fixtures <dir>] [--format human\|agent\|json]` | Run pure-static, in-process `pass/` and `fail/` self-verification fixture suites against configured rules and baselines (never executes external plugins). |
 | `tea-guard report [--format human\|agent\|json] [--exclude-tests] [--verbose]` | Read-only entropy radar (hotspots, directory fix-streak alerts, file growth, zombie rules, orphan modules, stale ignores, stale overrides, ignores, unresolved imports). Never executes external plugins. |
 | `tea-guard trust` | Record SHA-256 trust fingerprints for the current repository's configured plugins in the user trust ledger (`0600` atomic JSON, outside the repo). |
 | `tea-guard init [--force] [--minimal]` | Auto-detect the repository (languages, tests, docs, TSX views, SQL migrations & dialect, OpenAPI 3.x specs) and write a ready-to-pass `tea-guard.yaml` (or static template with `--minimal`). Fails with exit code `2` if `tea-guard.yaml` already exists unless `--force` is passed. |
@@ -148,6 +152,10 @@ size:
 `tea-guard` discovers `tea-guard.yaml`, then `.tea-guard.yaml`, or falls back to built-in defaults (`extends_defaults: true`).
 
 - `extends_defaults`: `true` (default) inherits built-in `size` (600/80/15/+30/+10), diff-scoped `graph/no-cycles`, and `pattern.presets` (`no-bare-to-throw`, `no-empty-catch`, `no-only-tests`).
+- `extends`: offline repository-confined config inheritance (string path or `{ path, sha256 }` with single-read integrity verification, cycle/depth/node-count guards, diamond deduplication, and deterministic `config_digest` in JSON output).
+- `locked`: tamper-resistant governance policy (`rules`, `forbid_inline_ignore`, `forbid_baseline`, `forbid_global_exclude`) enforced across all locked ancestors regardless of multi-parent ordering — blocking child `disable`, rule overrides, severity downgrades, threshold/guard relaxations, override-precedence shadowing, and runtime suppression (`meta/locked-ignore`, `meta/locked-baseline`).
+- `baseline`: governed external baseline file (`path`, `fail_on_stale`, `require_reason`, `require_owner`) keyed by deterministic, line-independent diagnostic fingerprints (`tg1:<24hex>`) — ideal for JSON OpenAPI specs and immutable SQL migrations; refreshed via `tea-guard check --write-baseline` while preserving existing `reason`/`owner` annotations.
+- `governance`: anti-fake-green settings (`on_empty_rule: off | warn | error` to catch rules matching 0 repository files, and optional `fixtures_dir` for `tea-guard test`).
 - `disable`: list of preset names or rule IDs to disable (e.g. `no-bare-to-throw`, `size`, `graph/no-cycles`).
 - `primitives`: declarative single-entry safe primitive locks (`name`, `entry`, `scope`, `exclude`, `forbid_imports` / `symbols` / `transitive`, `forbid_pattern` or `forbid_query` + `language`, `hint`) that auto-exclude `entry`, generate remediation hints pointing to `entry`, and fail check if `entry` matches 0 repository files.
 - `graph`: `no_relative_parent`, multi-scope `layer_stacks` (`scope`, `exclude`, `allow_same_layer`, `can_import`), `isolate` (`exclude`, `allow_shared`), `no_cycles` (`granularity: file | dir`, `exclude`), `forbid_imports` (`except_from`, `symbols`, `ignore_type_only`, `transitive: true`).

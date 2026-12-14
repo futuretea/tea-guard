@@ -65,6 +65,9 @@ tea-guard init
 # 跑只读熵体检报告（配置合法时恒定退出码 0）
 tea-guard report --format human
 
+# 运行纯静态 pass/fail 规则自测样例集（防规则空跑或误报）
+tea-guard test
+
 # 为当前仓库配置的外部插件写入信任授权
 tea-guard trust
 ```
@@ -130,7 +133,8 @@ size:
 
 | 命令 | 说明 |
 |------|------|
-| `tea-guard check [--diff <rev> \| --all] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | 执行规则门禁。在有提交历史的 Git 仓库中默认按 `--diff HEAD` 增量运行；无提交历史时自动回退为 `--all` 并提示。支持 GitHub Actions PR 行内注解（`github`）与 SARIF 2.1.0（`sarif`）。 |
+| `tea-guard check [--diff <rev> \| --all] [--write-baseline] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | 执行规则门禁。在有提交历史的 Git 仓库中默认按 `--diff HEAD` 增量运行；无提交历史时自动回退为 `--all` 并提示。支持 GitHub Actions PR 行内注解（`github`）、带 `partialFingerprints` 的 SARIF 2.1.0（`sarif`）、JSON 规则链摘要（`config_digest`）以及 `--write-baseline` 生成/刷新外部历史债基线。 |
+| `tea-guard test [--fixtures <dir>] [--format human\|agent\|json]` | 纯静态内存运行 `pass/` 与 `fail/` 规则自测样例集，验证自定义规则与基线行为是否真实生效（永不执行外部插件）。 |
 | `tea-guard report [--format human\|agent\|json] [--exclude-tests] [--verbose]` | 只读熵体检雷达（高频大文件热点、目录连续 `fix` 熔断、净增排行、僵尸规则、零入度孤岛模块、失效 `ignore`、冗余放宽 `override`、豁免统计与解析盲区）。永不执行外部插件。 |
 | `tea-guard trust` | 为当前仓库配置的外部插件计算 SHA-256 指纹并写入仓库外的用户信任账本（`0600` 原子写 JSON）。 |
 | `tea-guard init [--force] [--minimal]` | 自动探测仓库（语言、测试、文档、TSX 视图、SQL 迁移与方言、OpenAPI 3.x 规范）生成开箱通过的 `tea-guard.yaml`（加 `--minimal` 生成静态样板）。文件已存在且未加 `--force` 时以退出码 `2` 拒绝覆盖。 |
@@ -148,6 +152,10 @@ size:
 `tea-guard` 按顺序查找 `tea-guard.yaml`、`.tea-guard.yaml`，均不存在时启用内置默认规则（`extends_defaults: true`）。
 
 - `extends_defaults`：默认 `true`，继承内置 `size`（600/80/15/+30/+10）、增量 `graph/no-cycles` 以及 `pattern.presets`（`no-bare-to-throw`、`no-empty-catch`、`no-only-tests`）。
+- `extends`：仓内受限的离线配置继承（支持路径字符串或 `{ path, sha256 }` 单次读取完整性校验，带环/深度/总节点数保护、菱形继承去重，并在 JSON 报告输出确定性 `config_digest`）。
+- `locked`：防篡改锁定策略（`rules`、`forbid_inline_ignore`、`forbid_baseline`、`forbid_global_exclude`），对所有锁定祖先的最终语义状态统一校验（不受多父顺序影响）——拦住子配置 `disable`、规则覆写、`severity` 降级、阈值/开关放宽、`overrides` 顺序遮蔽与运行时绕过（`meta/locked-ignore`、`meta/locked-baseline`）。
+- `baseline`：受治理外部基线文件（`path`、`fail_on_stale`、`require_reason`、`require_owner`），基于与行号无关的稳定指纹（`tg1:<24hex>`）管理存量历史债，适配 JSON OpenAPI 与不可变 SQL 迁移等不便写行内注释的文件；`tea-guard check --write-baseline` 刷新时自动保留既有 `reason`/`owner`。
+- `governance`：防“假绿灯”配置（`on_empty_rule: off | warn | error` 拦截匹配 0 个文件的死规则，以及可选 `fixtures_dir` 指定 `tea-guard test` 样例目录）。
 - `disable`：关闭指定的 preset 或规则 ID（如 `no-bare-to-throw`、`size`、`graph/no-cycles`）。
 - `primitives`：声明式单入口安全原语锁（`name`、`entry`、`scope`、`exclude`、`forbid_imports` / `symbols` / `transitive`、`forbid_pattern` 或 `forbid_query` + `language`、`hint`），自动排除 `entry` 自身、自动生成指向 `entry` 的修复提示，并在 `entry` 匹配 0 个文件时报错。
 - `graph`：`no_relative_parent`、多作用域 `layer_stacks`（`scope`、`exclude`、`allow_same_layer`、`can_import`）、兄弟域隔离 `isolate`（`exclude`、`allow_shared`）、循环依赖 `no_cycles`（`granularity: file | dir`、`exclude`）、禁导 `forbid_imports`（`except_from`、`symbols`、`ignore_type_only`、`transitive: true`）。
