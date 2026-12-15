@@ -4,6 +4,21 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
+## [0.8.0] - 2026-12-15
+
+### Added
+- **Repeatable scoped checks and reports (`--scope <PATH|GLOB>`)**: filters diagnostics, unresolved imports, stale baseline checks, and entropy radar outputs to target path(s)/glob(s) while preserving full-repository import graph resolution (no false orphans, full cross-boundary SCC cycles, multi-trigger `co_change`, and all unsuppressible security/governance errors).
+- **Branch merge-base diff (`--diff <base>...` / `<base>...HEAD`)**: resolves Git merge-base automatically for branch/PR diffs without requiring callers to compute SHAs manually.
+- **Fast file-local check mode (`check --files <PATH>...`)**: runs `size`, `pattern`, and `docs` directly on target files (supporting `--all`, `--diff`, untracked files, repository confinement, and hierarchical nested/ancestor `.gitignore` resolution) while skipping repo-wide engines with an explicit warning and avoiding false cross-file `meta/baseline-stale` noise.
+- **Shrink-only baseline pruning (`check --prune-baseline`)**: forces a full-repository non-diff scan and removes only resolved baseline entries (`new ⊆ old`), preserving existing `reason`/`owner` metadata and never adding new violations.
+- **Dual-threshold `size` warnings**: adds optional `warn_file_lines`, `warn_func_lines`, and `warn_cyclomatic` (validated `0 < warn < max`, supported in `overrides`, enforced by `locked`) with distinct `:warn` fingerprints so baselined warnings never mask upgraded errors.
+- **Expanded `report` topology/debt summaries & `no-bare-todo` preset**: adds `structure_summary` (directory counts, depth, bucket dirs, mixed naming), `dependency_summary` (cross-directory fan-in/fan-out and Tarjan SCC directory cycles), `todo_summary` (Tree-sitter comment-only `TODO`/`FIXME`/`HACK`/`XXX` tracking), and `baseline_summary`; adds opt-in `pattern.presets: ["no-bare-todo"]` across all 17 built-in Tree-sitter languages (protected by `locked`).
+- **Focused rule self-testing & static repo pre-scan (`tea-guard test --rule <ID> --scan-repo --sample-limit <N>`)**: filters fixture runs by rule ID (exiting `2` if zero rules match) and optionally pre-scans the repository statically (auto-excluding `fixtures_dir/**`, never executing plugins) to preview existing violation counts and samples.
+
+### Fixed
+- **Monorepo `--root <subdir>` Git path alignment**: resolves `git rev-parse --show-prefix` and applies `-- .` pathspecs consistently across `git diff`, `git log`, and `git show` so subdirectory roots accurately collect Git history and diff hunks.
+- **Per-language `extends` merging**: preserves parent `languages` entries per language rather than clobbering sibling language configurations during config inheritance.
+
 ## [0.7.0] - 2026-12-14
 
 ### Added
