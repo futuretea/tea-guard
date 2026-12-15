@@ -4,6 +4,14 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
+## [0.9.0] - 2026-12-15
+
+### Added
+- **Interactive offline HTML thermal architecture report (`report --format html`, `-o/--output`, `--open`)**:
+  - Generates a self-contained single-file HTML thermal dashboard (zero external URLs, zero frontend build dependencies) visualizing repository health across dependency `Layers` (`graph.layer_stacks`), automatic topological `Auto-DAG`, and `Treemap` layouts.
+  - Uses an absolute clinical temperature scale (`36.0–37.2°C` healthy, `37.3–38.9°C` advisory warnings, `39.0–42.0°C` blocking errors) alongside a separate `Activity` churn view, `Dark`/`Light` theme toggle, search/filter controls, and an interactive dependency & diagnostic inspector.
+  - Strictly read-only (never executes repo plugins), honors `--scope`, `--exclude-tests`, disabled rules, inline ignores, `layer_stacks` `scope`/`exclude`/bottom-up precedence, and directory-level `structure/*` diagnostics; rejects `--open` with non-HTML formats (exit `2`), writes private `0o600` temp files when `--open` omits `-o`, and launches the system browser directly without shell invocation.
+
 ## [0.8.0] - 2026-12-15
 
 ### Added
