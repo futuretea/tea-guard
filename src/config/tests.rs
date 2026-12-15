@@ -397,3 +397,65 @@ languages:
     assert_eq!(cfg.languages.swift.module_roots, vec!["Sources"]);
     assert_eq!(cfg.languages.cpp.include_dirs, vec!["include"]);
 }
+
+#[test]
+fn size_warn_thresholds_validate_bounds_and_enforce_lock() {
+    // Valid dual thresholds
+    let ok = parse_config_str(
+        "version: 1\nsize:\n  warn_file_lines: 400\n  max_file_lines: 600\n  warn_func_lines: 60\n  max_func_lines: 80\n  warn_cyclomatic: 10\n  max_cyclomatic: 15\n",
+        None,
+    )
+    .unwrap();
+    assert_eq!(ok.size.warn_file_lines, Some(400));
+    assert_eq!(ok.size.warn_func_lines, Some(60));
+    assert_eq!(ok.size.warn_cyclomatic, Some(10));
+
+    // warn >= max rejected (both base and override inheriting base warn)
+    assert!(parse_config_str("version: 1\nsize:\n  warn_file_lines: 600\n  max_file_lines: 600\n", None).is_err());
+    assert!(parse_config_str("version: 1\nsize:\n  warn_file_lines: 0\n  max_file_lines: 600\n", None).is_err());
+    assert!(parse_config_str(
+        "version: 1\nsize:\n  warn_file_lines: 400\n  max_file_lines: 600\n  overrides:\n    - paths: [\"src/**\"]\n      max_file_lines: 350\n",
+        None,
+    )
+    .is_err());
+
+    // Locked size prevents child from relaxing warn_* either globally or via override
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join(".tea-guard")).unwrap();
+    std::fs::write(
+        dir.path().join(".tea-guard/base.yaml"),
+        "version: 1\nlocked:\n  rules: [\"size/file-lines\"]\nsize:\n  warn_file_lines: 400\n  max_file_lines: 600\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("tea-guard.yaml"),
+        "version: 1\nextends: [.tea-guard/base.yaml]\nsize:\n  warn_file_lines: 500\n",
+    )
+    .unwrap();
+    assert!(load_config(dir.path(), None).is_err());
+
+    std::fs::write(
+        dir.path().join("tea-guard.yaml"),
+        "version: 1\nextends: [.tea-guard/base.yaml]\nsize:\n  overrides:\n    - paths: [\"src/**\"]\n      warn_file_lines: 500\n",
+    )
+    .unwrap();
+    assert!(load_config(dir.path(), None).is_err());
+}
+
+#[test]
+fn no_bare_todo_is_opt_in_and_protected_by_locked_rules() {
+    // Not enabled in default config
+    let def = parse_config_str("version: 1\n", None).unwrap();
+    assert!(!def.pattern.presets.iter().any(|p| p == "no-bare-todo"));
+
+    // Opt-in succeeds
+    let opt_in = parse_config_str("version: 1\npattern:\n  presets: [no-bare-todo]\n", None).unwrap();
+    assert!(opt_in.pattern.presets.iter().any(|p| p == "no-bare-todo"));
+
+    // Locked no-bare-todo cannot be bypassed via unprefixed disable alias
+    let locked_err = parse_config_str(
+        "version: 1\npattern:\n  presets: [no-bare-todo]\nlocked:\n  rules: [\"pattern/no-bare-todo\"]\ndisable: [\"no-bare-todo\"]\n",
+        None,
+    );
+    assert!(locked_err.is_err());
+}

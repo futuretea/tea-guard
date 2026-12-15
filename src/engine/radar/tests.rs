@@ -239,3 +239,83 @@ fn detects_orphan_modules_respecting_go_packages_rust_mods_and_static_web_assets
     assert_eq!(report.orphan_files[1].file, "src/assets/unused.ts");
     assert_eq!(report.orphan_files[2].file, "pkg/unused/old.go");
 }
+
+#[test]
+fn radar_computes_structure_dependency_todo_summaries_and_respects_scope_without_false_orphans() {
+    use crate::model::CommentLine;
+
+    let cfg = RadarConfig::default();
+    let input = RadarInput {
+        file_lines: BTreeMap::from([
+            ("src/a/foo_bar.ts".into(), 20),
+            ("src/a/baz-qux.ts".into(), 10),
+            ("src/utils/deep/x/y/z/file.ts".into(), 5),
+            ("src/b/app.ts".into(), 15),
+        ]),
+        source_files: vec![
+            SourceFileMeta { file: "src/a/foo_bar.ts".into(), loc: 20, language: "typescript".into() },
+            SourceFileMeta { file: "src/a/baz-qux.ts".into(), loc: 10, language: "typescript".into() },
+            SourceFileMeta { file: "src/b/app.ts".into(), loc: 15, language: "typescript".into() },
+        ],
+        import_edges: vec![
+            ImportEdge {
+                from_file: "src/b/app.ts".into(),
+                from_pkg: None,
+                is_external_test_pkg: false,
+                target: ImportTarget::InternalFile("src/a/foo_bar.ts".into()),
+                raw_specifier: "../a/foo_bar".into(),
+                line: 1,
+                symbols: vec![],
+                is_type_only: false,
+                is_relative_parent: true,
+            },
+            ImportEdge {
+                from_file: "src/a/foo_bar.ts".into(),
+                from_pkg: None,
+                is_external_test_pkg: false,
+                target: ImportTarget::InternalFile("src/b/app.ts".into()),
+                raw_specifier: "../b/app".into(),
+                line: 1,
+                symbols: vec![],
+                is_type_only: false,
+                is_relative_parent: true,
+            },
+        ],
+        file_comments: BTreeMap::from([
+            (
+                "src/a/foo_bar.ts".into(),
+                vec![
+                    CommentLine { line: 2, text: "// TODO: bare".into(), is_inline: false },
+                    CommentLine { line: 3, text: "// FIXME(#123): tracked".into(), is_inline: false },
+                ],
+            ),
+            (
+                "src/b/app.ts".into(),
+                vec![CommentLine { line: 4, text: "// HACK: outside scope".into(), is_inline: false }],
+            ),
+        ]),
+        ..Default::default()
+    };
+
+    let full = run_radar(&cfg, &GraphConfig::default(), &input);
+    let st = full.structure_summary.as_ref().unwrap();
+    assert_eq!(st.max_depth, 6);
+    assert!(st.suspect_bucket_dirs.contains(&"src/utils".to_string()));
+    assert!(st.mixed_naming_dirs.iter().any(|m| m.directory == "src/a"));
+    let dep = full.dependency_summary.as_ref().unwrap();
+    assert_eq!(dep.dir_cycles.len(), 1);
+    assert_eq!(dep.dir_cycles[0].directories, vec!["src/a", "src/b"]);
+    let td = full.todo_summary.as_ref().unwrap();
+    assert_eq!((td.total, td.bare_count, td.linked_count), (3, 2, 1));
+
+    // Scoped to src/a: src/a/foo_bar.ts is imported by src/b/app.ts -> NOT an orphan!
+    let mut scoped_input = input;
+    scoped_input.scope_patterns = vec!["src/a".into()];
+    scoped_input.scope_files = Some(BTreeSet::from(["src/a/foo_bar.ts".into(), "src/a/baz-qux.ts".into()]));
+    scoped_input.scope_dirs = Some(BTreeSet::from(["src/a".into()]));
+    let scoped = run_radar(&cfg, &GraphConfig::default(), &scoped_input);
+    assert!(!scoped.orphan_files.iter().any(|o| o.file == "src/a/foo_bar.ts"));
+    assert!(scoped.orphan_files.iter().any(|o| o.file == "src/a/baz-qux.ts"));
+    let scoped_td = scoped.todo_summary.as_ref().unwrap();
+    assert_eq!((scoped_td.total, scoped_td.bare_count, scoped_td.linked_count), (2, 1, 1));
+}

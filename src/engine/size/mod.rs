@@ -8,8 +8,11 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::collections::HashMap;
 
 struct EffectiveSizeLimits {
+    warn_file_lines: Option<usize>,
     max_file_lines: usize,
+    warn_func_lines: Option<usize>,
     max_func_lines: usize,
+    warn_cyclomatic: Option<usize>,
     max_cyclomatic: usize,
     legacy_growth_limit: usize,
     legacy_func_growth_limit: usize,
@@ -22,8 +25,11 @@ fn resolve_limits(cfg: &SizeConfig, compiled_overrides: &[(GlobSet, EffectiveSiz
         }
     }
     EffectiveSizeLimits {
+        warn_file_lines: cfg.warn_file_lines,
         max_file_lines: cfg.max_file_lines,
+        warn_func_lines: cfg.warn_func_lines,
         max_func_lines: cfg.max_func_lines,
+        warn_cyclomatic: cfg.warn_cyclomatic,
         max_cyclomatic: cfg.max_cyclomatic,
         legacy_growth_limit: cfg.legacy_growth_limit,
         legacy_func_growth_limit: cfg.legacy_func_growth_limit,
@@ -45,8 +51,11 @@ fn compile_overrides(cfg: &SizeConfig) -> Result<Vec<(GlobSet, EffectiveSizeLimi
             }
             let set = b.build().map_err(|err| AppError::Config(format!("failed to build `size.overrides[{i}]`: {err}")))?;
             let limits = EffectiveSizeLimits {
+                warn_file_lines: ov.warn_file_lines.or(cfg.warn_file_lines),
                 max_file_lines: ov.max_file_lines.unwrap_or(cfg.max_file_lines),
+                warn_func_lines: ov.warn_func_lines.or(cfg.warn_func_lines),
                 max_func_lines: ov.max_func_lines.unwrap_or(cfg.max_func_lines),
+                warn_cyclomatic: ov.warn_cyclomatic.or(cfg.warn_cyclomatic),
                 max_cyclomatic: ov.max_cyclomatic.unwrap_or(cfg.max_cyclomatic),
                 legacy_growth_limit: ov.legacy_growth_limit.unwrap_or(cfg.legacy_growth_limit),
                 legacy_func_growth_limit: ov.legacy_func_growth_limit.unwrap_or(cfg.legacy_func_growth_limit),
@@ -81,11 +90,20 @@ pub fn run_size(
         let base_lines = baseline.and_then(|b| {
             (!b.added_files.contains(&rel)).then(|| b.base_line_counts.get(&rel).copied()).flatten()
         });
-        if let Some(msg) = ratchet_violation(
-            "File", "lines", base_lines, file.line_count, limits.max_file_lines, limits.legacy_growth_limit,
-        ) {
-            diags.push(MetricKind::FileLines.diag(&rel, 1, msg).with_fingerprint_key("file"));
-        }
+        emit_dual_ratchet(
+            MetricKind::FileLines,
+            &rel,
+            1,
+            "file",
+            "File",
+            "lines",
+            base_lines,
+            file.line_count,
+            limits.warn_file_lines,
+            limits.max_file_lines,
+            limits.legacy_growth_limit,
+            &mut diags,
+        );
         let parsed = parsed_map.get(rel.as_str()).or_else(|| parsed_map.get(file.rel_path.as_str())).copied();
         if let Some(pf) = parsed {
             check_functions(&limits, &rel, pf, baseline, &mut diags);
@@ -142,8 +160,11 @@ pub fn collect_rule_matches(cfg: &SizeConfig, file_paths: &[String]) -> Vec<Rule
 #[derive(Clone, Copy)]
 struct RelaxFlags {
     file: bool,
+    warn_file: bool,
     func: bool,
+    warn_func: bool,
     cc: bool,
+    warn_cc: bool,
     file_growth: bool,
     func_growth: bool,
     tightens: bool,
@@ -155,11 +176,17 @@ impl RelaxFlags {
             || ov.max_func_lines.is_some_and(|v| v <= cfg.max_func_lines)
             || ov.max_cyclomatic.is_some_and(|v| v <= cfg.max_cyclomatic)
             || ov.legacy_growth_limit.is_some_and(|v| v <= cfg.legacy_growth_limit)
-            || ov.legacy_func_growth_limit.is_some_and(|v| v <= cfg.legacy_func_growth_limit);
+            || ov.legacy_func_growth_limit.is_some_and(|v| v <= cfg.legacy_func_growth_limit)
+            || ov.warn_file_lines.is_some_and(|v| cfg.warn_file_lines.is_none_or(|b| v <= b))
+            || ov.warn_func_lines.is_some_and(|v| cfg.warn_func_lines.is_none_or(|b| v <= b))
+            || ov.warn_cyclomatic.is_some_and(|v| cfg.warn_cyclomatic.is_none_or(|b| v <= b));
         Self {
             file: ov.max_file_lines.is_some_and(|v| v > cfg.max_file_lines),
+            warn_file: ov.warn_file_lines.zip(cfg.warn_file_lines).is_some_and(|(o, b)| o > b),
             func: ov.max_func_lines.is_some_and(|v| v > cfg.max_func_lines),
+            warn_func: ov.warn_func_lines.zip(cfg.warn_func_lines).is_some_and(|(o, b)| o > b),
             cc: ov.max_cyclomatic.is_some_and(|v| v > cfg.max_cyclomatic),
+            warn_cc: ov.warn_cyclomatic.zip(cfg.warn_cyclomatic).is_some_and(|(o, b)| o > b),
             file_growth: ov.legacy_growth_limit.is_some_and(|v| v > cfg.legacy_growth_limit),
             func_growth: ov
                 .legacy_func_growth_limit
@@ -169,8 +196,25 @@ impl RelaxFlags {
     }
 
     fn only_relaxes(self) -> bool {
-        !self.tightens && (self.file || self.func || self.cc || self.file_growth || self.func_growth)
+        !self.tightens
+            && (self.file
+                || self.warn_file
+                || self.func
+                || self.warn_func
+                || self.cc
+                || self.warn_cc
+                || self.file_growth
+                || self.func_growth)
     }
+}
+
+fn func_exceeds_relaxed_base(cfg: &SizeConfig, flags: RelaxFlags, f: &FunctionMetric) -> bool {
+    let func_growth_floor = cfg.warn_func_lines.unwrap_or(cfg.max_func_lines);
+    (flags.func && f.line_count > cfg.max_func_lines)
+        || (flags.func_growth && f.line_count > func_growth_floor)
+        || (flags.warn_func && cfg.warn_func_lines.is_some_and(|w| f.line_count > w))
+        || (flags.cc && f.cyclomatic > cfg.max_cyclomatic)
+        || (flags.warn_cc && cfg.warn_cyclomatic.is_some_and(|w| f.cyclomatic > w))
 }
 
 fn file_exceeds_relaxed_base(
@@ -179,15 +223,16 @@ fn file_exceeds_relaxed_base(
     file: &FileSnapshot,
     parsed: Option<&ParsedFile>,
 ) -> bool {
-    if (flags.file || flags.file_growth) && file.line_count > cfg.max_file_lines {
-        return true;
-    }
-    parsed.is_some_and(|pf| {
-        pf.functions.iter().any(|f| {
-            ((flags.func || flags.func_growth) && f.line_count > cfg.max_func_lines)
-                || (flags.cc && f.cyclomatic > cfg.max_cyclomatic)
+    let file_growth_floor = cfg.warn_file_lines.unwrap_or(cfg.max_file_lines);
+    let file_hit = (flags.file && file.line_count > cfg.max_file_lines)
+        || (flags.file_growth && file.line_count > file_growth_floor)
+        || (flags.warn_file && cfg.warn_file_lines.is_some_and(|w| file.line_count > w));
+    file_hit
+        || parsed.is_some_and(|pf| {
+            pf.functions
+                .iter()
+                .any(|f| func_exceeds_relaxed_base(cfg, flags, f))
         })
-    })
 }
 
 pub fn collect_stale_overrides(
@@ -269,7 +314,7 @@ enum MetricKind {
 }
 
 impl MetricKind {
-    fn diag(self, rel: &str, line: usize, msg: String) -> Diagnostic {
+    fn diag(self, rel: &str, line: usize, severity: Severity, msg: String) -> Diagnostic {
         let (rule_id, why, hint) = match self {
             Self::FileLines => (
                 "size/file-lines",
@@ -287,7 +332,34 @@ impl MetricKind {
                 "Simplify branching with early returns, lookup tables, or helpers.",
             ),
         };
-        Diagnostic::new(rule_id, EngineKind::Size, Severity::Error, rel, line, msg).with_why(why).with_hint(hint)
+        Diagnostic::new(rule_id, EngineKind::Size, severity, rel, line, msg).with_why(why).with_hint(hint)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_dual_ratchet(
+    kind: MetricKind,
+    rel: &str,
+    line: usize,
+    fp_key: &str,
+    subject: &str,
+    unit: &str,
+    base: Option<usize>,
+    cur: usize,
+    warn_limit: Option<usize>,
+    max_limit: usize,
+    growth_limit: usize,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if let Some(msg) = ratchet_violation(subject, unit, base, cur, max_limit, growth_limit) {
+        diags.push(kind.diag(rel, line, Severity::Error, msg).with_fingerprint_key(fp_key));
+    } else if let Some(warn) = warn_limit {
+        if let Some(msg) = ratchet_violation(subject, unit, base, cur, warn, growth_limit) {
+            diags.push(
+                kind.diag(rel, line, Severity::Warn, msg)
+                    .with_fingerprint_key(format!("{fp_key}:warn")),
+            );
+        }
     }
 }
 
@@ -358,24 +430,34 @@ fn check_functions(
         } else {
             format!("fn:{}#{occ}", func.name)
         };
-        if let Some(msg) = ratchet_violation(
-            &subject, "lines", base_fn.map(|b| b.line_count), func.line_count, limits.max_func_lines, limits.legacy_func_growth_limit,
-        ) {
-            diags.push(
-                MetricKind::FuncLines
-                    .diag(rel, func.start_line, msg)
-                    .with_fingerprint_key(fp_key.clone()),
-            );
-        }
-        if let Some(msg) = ratchet_violation(
-            &subject, "cyclomatic complexity", base_fn.map(|b| b.cyclomatic), func.cyclomatic, limits.max_cyclomatic, 0,
-        ) {
-            diags.push(
-                MetricKind::FuncCyclomatic
-                    .diag(rel, func.start_line, msg)
-                    .with_fingerprint_key(fp_key),
-            );
-        }
+        emit_dual_ratchet(
+            MetricKind::FuncLines,
+            rel,
+            func.start_line,
+            &fp_key,
+            &subject,
+            "lines",
+            base_fn.map(|b| b.line_count),
+            func.line_count,
+            limits.warn_func_lines,
+            limits.max_func_lines,
+            limits.legacy_func_growth_limit,
+            diags,
+        );
+        emit_dual_ratchet(
+            MetricKind::FuncCyclomatic,
+            rel,
+            func.start_line,
+            &fp_key,
+            &subject,
+            "cyclomatic complexity",
+            base_fn.map(|b| b.cyclomatic),
+            func.cyclomatic,
+            limits.warn_cyclomatic,
+            limits.max_cyclomatic,
+            0,
+            diags,
+        );
     }
 }
 

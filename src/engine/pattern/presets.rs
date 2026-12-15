@@ -1,8 +1,8 @@
 use super::{node_line_span, span_allowed};
 use crate::lang::ParsedFile;
 use crate::model::{
-    normalize_snippet_anchor, Diagnostic, DiffBaseline, EngineKind, FileSnapshot, Language,
-    Severity,
+    extract_todo_marker, has_tracking_link, normalize_snippet_anchor, Diagnostic, DiffBaseline,
+    EngineKind, FileSnapshot, Language, Severity,
 };
 use tree_sitter::Node;
 
@@ -11,6 +11,7 @@ pub(super) struct Presets {
     bare_to_throw: bool,
     empty_catch: bool,
     only_tests: bool,
+    bare_todo: bool,
 }
 
 impl Presets {
@@ -21,6 +22,7 @@ impl Presets {
                 "no-bare-to-throw" => p.bare_to_throw = true,
                 "no-empty-catch" => p.empty_catch = true,
                 "no-only-tests" => p.only_tests = true,
+                "no-bare-todo" => p.bare_todo = true,
                 _ => {}
             }
         }
@@ -28,7 +30,7 @@ impl Presets {
     }
 
     pub(super) fn any(self) -> bool {
-        self.bare_to_throw || self.empty_catch || self.only_tests
+        self.bare_to_throw || self.empty_catch || self.only_tests || self.bare_todo
     }
 }
 
@@ -59,6 +61,9 @@ pub(super) fn run_presets(
     baseline: Option<&DiffBaseline>,
     out: &mut Vec<(Diagnostic, bool)>,
 ) {
+    if presets.bare_todo {
+        check_bare_todo_comments(file, parsed, baseline, out);
+    }
     let is_js = matches!(
         parsed.language,
         Language::TypeScript | Language::Tsx | Language::JavaScript | Language::Jsx
@@ -98,6 +103,36 @@ pub(super) fn run_presets(
                 stack.push(child);
             }
         }
+    }
+}
+
+fn check_bare_todo_comments(
+    file: &FileSnapshot,
+    parsed: &ParsedFile,
+    baseline: Option<&DiffBaseline>,
+    out: &mut Vec<(Diagnostic, bool)>,
+) {
+    for c in &parsed.comments {
+        let Some(marker) = extract_todo_marker(&c.text) else {
+            continue;
+        };
+        if has_tracking_link(&c.text) {
+            continue;
+        }
+        let msg = format!("Bare {marker} comment without an issue or tracking link");
+        emit_preset_span(
+            out,
+            baseline,
+            &file.rel_path,
+            c.line,
+            (c.line, c.line),
+            c.text.trim(),
+            (
+                "pattern/no-bare-todo",
+                &msg,
+                "Link this comment to an issue (e.g. #123, JIRA-45, or URL) or resolve it now.",
+            ),
+        );
     }
 }
 

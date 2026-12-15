@@ -1,8 +1,10 @@
 mod baseline;
+mod files_mode;
 mod init;
 mod init_detect;
 mod report;
 mod rule_health;
+mod scope;
 mod self_test;
 
 use crate::cli::{CheckArgs, Cli, Commands};
@@ -71,7 +73,7 @@ fn resolve_diff_baseline(
     extra_excludes: &[String],
     warnings: &mut Vec<String>,
 ) -> Result<(Option<DiffBaseline>, String, Option<String>), AppError> {
-    if args.all || args.write_baseline {
+    if args.all || args.write_baseline || args.prune_baseline {
         return Ok((None, "all".to_string(), None));
     }
     if let Some(ref rev) = args.diff {
@@ -98,6 +100,7 @@ pub(super) fn filter_disabled_and_suppressed(
     cfg: &EffectiveConfig,
     raw: Vec<Diagnostic>,
     ignores: &[IgnoreDirective],
+    count_scope: Option<&scope::ScopeFilter>,
 ) -> (Vec<Diagnostic>, usize) {
     let mut enabled: Vec<Diagnostic> = raw
         .into_iter()
@@ -134,7 +137,9 @@ pub(super) fn filter_disabled_and_suppressed(
                     kept.push(d);
                     continue;
                 }
-                suppressed_count += 1;
+                if count_scope.is_none_or(|s| s.matches_diagnostic(&d)) {
+                    suppressed_count += 1;
+                }
                 continue;
             }
         }
@@ -275,11 +280,65 @@ pub(super) fn collect_primitive_entry_matches(
         .collect()
 }
 
+fn collect_edges_and_unresolved(
+    parsed_files: &[ParsedFile],
+    scope: Option<&scope::ScopeFilter>,
+) -> (Vec<ImportEdge>, Vec<UnresolvedImport>) {
+    let mut all_edges: Vec<ImportEdge> = Vec::new();
+    let mut unresolved: Vec<UnresolvedImport> = Vec::new();
+    for pf in parsed_files {
+        all_edges.extend(pf.imports.iter().cloned());
+        unresolved.extend(pf.unresolved_imports.iter().cloned());
+    }
+    if let Some(sf) = scope {
+        unresolved.retain(|u| sf.matches_file(&u.file));
+    }
+    unresolved.sort_by(|a, b| (&a.file, a.line, &a.specifier).cmp(&(&b.file, b.line, &b.specifier)));
+    (all_edges, unresolved)
+}
+
+fn try_run_baseline_action(
+    repo_root: &Path,
+    cfg: &EffectiveConfig,
+    args: &CheckArgs,
+    after_inline: &[Diagnostic],
+) -> Result<Option<(String, i32)>, AppError> {
+    let can_bl = |d: &Diagnostic| {
+        !(is_unsuppressible(d)
+            || (cfg.locked.forbid_baseline && config::is_rule_locked(&cfg.locked, &d.rule_id)))
+    };
+    if args.write_baseline {
+        let (path, count) = baseline::write_baseline_file(repo_root, &cfg.baseline, after_inline, can_bl)?;
+        let noun = if count == 1 { "entry" } else { "entries" };
+        return Ok(Some((format!("Wrote {count} baseline {noun} to {path}\n"), 0)));
+    }
+    if args.prune_baseline {
+        let out = baseline::prune_baseline_file(repo_root, &cfg.baseline, after_inline, can_bl)?;
+        let msg = if !out.changed {
+            format!(
+                "Baseline is already clean ({} entries in {}; {} unbaselined error(s) remain)\n",
+                out.kept_count, out.path, out.unbaselined_errors
+            )
+        } else {
+            format!(
+                "Pruned {} stale baseline entry/entries ({} remaining in {}; {} unbaselined error(s) remain)\n",
+                out.removed_count, out.kept_count, out.path, out.unbaselined_errors
+            )
+        };
+        return Ok(Some((msg, 0)));
+    }
+    Ok(None)
+}
+
 fn cmd_check(
     repo_root: &Path,
     explicit_config: Option<&Path>,
     args: &CheckArgs,
 ) -> Result<(String, i32), AppError> {
+    if !args.files.is_empty() {
+        return files_mode::cmd_check_files(repo_root, explicit_config, args);
+    }
+    let scope = scope::ScopeFilter::compile(&args.scope)?;
     let cfg = config::load_config(repo_root, explicit_config)?;
     let files = fs::scan_repo(repo_root, &cfg.exclude)?;
     let mut warnings = Vec::new();
@@ -292,14 +351,7 @@ fn cmd_check(
         .iter()
         .map(|p| (p.rel_path.as_str(), p))
         .collect();
-
-    let mut all_edges: Vec<ImportEdge> = Vec::new();
-    let mut unresolved: Vec<UnresolvedImport> = Vec::new();
-    for pf in &parsed_files {
-        all_edges.extend(pf.imports.iter().cloned());
-        unresolved.extend(pf.unresolved_imports.iter().cloned());
-    }
-    unresolved.sort_by(|a, b| (&a.file, a.line, &a.specifier).cmp(&(&b.file, b.line, &b.specifier)));
+    let (all_edges, unresolved) = collect_edges_and_unresolved(&parsed_files, scope.as_ref());
 
     let plugin_files: Vec<String> = match &baseline {
         Some(b) => b.changed_files.iter().cloned().collect(),
@@ -321,33 +373,24 @@ fn cmd_check(
     };
 
     let (raw_diags, ignores) = run_check_engines(
-        repo_root,
-        &cfg,
-        &files,
-        &parsed_map,
-        &all_edges,
-        baseline.as_ref(),
-        &plugin_ctx,
+        repo_root, &cfg, &files, &parsed_map, &all_edges, baseline.as_ref(), &plugin_ctx,
     )?;
-
     let (after_inline, inline_suppressed) =
-        filter_disabled_and_suppressed(&cfg, raw_diags, &ignores);
-    if args.write_baseline {
-        let (path, count) = baseline::write_baseline_file(
-            repo_root,
-            &cfg.baseline,
-            &after_inline,
-            |d| {
-                !(is_unsuppressible(d)
-                    || (cfg.locked.forbid_baseline
-                        && config::is_rule_locked(&cfg.locked, &d.rule_id)))
-            },
-        )?;
-        let noun = if count == 1 { "entry" } else { "entries" };
-        return Ok((format!("Wrote {count} baseline {noun} to {path}\n"), 0));
+        filter_disabled_and_suppressed(&cfg, raw_diags, &ignores, scope.as_ref());
+    if let Some(action_out) = try_run_baseline_action(repo_root, &cfg, args, &after_inline)? {
+        return Ok(action_out);
     }
+
+    let path_pred = scope.as_ref().map(|sf| move |p: &str| sf.matches_baseline_path(p));
+    let stale_mode = match (mode == "all", path_pred.as_ref()) {
+        (true, None) => baseline::BaselineStaleMode::FullRepo,
+        (false, None) => baseline::BaselineStaleMode::DiffRepo,
+        (true, Some(f)) => baseline::BaselineStaleMode::ScopedAll(f),
+        (false, Some(f)) => baseline::BaselineStaleMode::ScopedDiff(f),
+    };
     let report = finalize_check_report(
-        repo_root, &cfg, &files, after_inline, inline_suppressed, mode, diff_base, unresolved.len(), warnings,
+        repo_root, &cfg, &files, after_inline, inline_suppressed, mode, diff_base,
+        scope.as_ref(), stale_mode, unresolved.len(), warnings,
     )?;
     let exit_code = report.exit_code;
     let rendered = output::render_check(&report, args.format, args.verbose, &unresolved);
@@ -355,7 +398,7 @@ fn cmd_check(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finalize_check_report(
+pub(super) fn finalize_check_report(
     repo_root: &Path,
     cfg: &EffectiveConfig,
     files: &[crate::model::FileSnapshot],
@@ -363,10 +406,15 @@ fn finalize_check_report(
     inline_suppressed: usize,
     mode: String,
     diff_base: Option<String>,
+    scope: Option<&scope::ScopeFilter>,
+    stale_mode: baseline::BaselineStaleMode<'_>,
     unresolved_import_count: usize,
     warnings: Vec<String>,
 ) -> Result<CheckReport, AppError> {
     let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
+    let diag_pred = scope.map(|sf| move |d: &Diagnostic| sf.matches_diagnostic(d));
+    let diag_pred_ref: Option<&dyn Fn(&Diagnostic) -> bool> =
+        diag_pred.as_ref().map(|f| f as &dyn Fn(&Diagnostic) -> bool);
     let baseline_out = baseline::apply_baseline(
         repo_root,
         &cfg.baseline,
@@ -374,10 +422,14 @@ fn finalize_check_report(
         after_inline,
         files,
         config_file,
-        mode == "all",
+        stale_mode,
+        diag_pred_ref,
         |d| !is_unsuppressible(d),
     )?;
     let mut diagnostics = baseline_out.diagnostics;
+    if let Some(sf) = scope {
+        diagnostics.retain(|d| sf.matches_diagnostic(d));
+    }
     sort_diagnostics(&mut diagnostics);
     let baseline_suppressed_count = baseline_out.suppressed_count;
     let suppressed_count = inline_suppressed + baseline_suppressed_count;
@@ -386,6 +438,7 @@ fn finalize_check_report(
         schema_version: 1,
         mode,
         diff_base,
+        scope: scope.map(|s| s.raw_patterns().to_vec()).unwrap_or_default(),
         scanned_files: files.len(),
         diagnostics,
         suppressed_count,

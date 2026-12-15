@@ -47,6 +47,10 @@ struct CaseResult {
     rule: String,
     passed: bool,
     failures: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repo_existing_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    repo_samples: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -78,13 +82,43 @@ pub(super) fn cmd_test(
         )));
     }
 
-    let mut results = Vec::with_capacity(case_dirs.len());
+    let mut cases = Vec::with_capacity(case_dirs.len());
     for case_dir in &case_dirs {
         let rel_case = case_dir
             .strip_prefix(&fixtures_root)
             .map(|p| normalize_rel_path(&p.to_string_lossy()))
             .unwrap_or_default();
-        let res = run_single_case(repo_root, &base_cfg, case_dir, &rel_case)?;
+        let spec = load_case_spec(case_dir, &rel_case)?;
+        let rule = spec.rule.clone().unwrap_or_else(|| rel_case.clone());
+        if !args.rule.is_empty() && !args.rule.iter().any(|want| want == &rule) {
+            continue;
+        }
+        cases.push((case_dir.clone(), rel_case, spec, rule));
+    }
+    if cases.is_empty() {
+        return Err(AppError::Config(format!(
+            "no rule test fixture cases matched `--rule` filter: {}",
+            args.rule.join(", ")
+        )));
+    }
+
+    let fixture_exclude = format!("{fixtures_rel}/**");
+    let mut cached_base_diags: Option<Vec<Diagnostic>> = None;
+    let mut results = Vec::with_capacity(cases.len());
+    for (case_dir, rel_case, spec, rule) in cases {
+        let mut res = run_single_case(repo_root, &base_cfg, &case_dir, &rel_case, &spec, &rule)?;
+        if args.scan_repo {
+            let repo_diags = scan_repo_for_case(
+                repo_root,
+                &base_cfg,
+                &spec,
+                &rel_case,
+                &fixture_exclude,
+                &rule,
+                &mut cached_base_diags,
+            )?;
+            attach_repo_scan_stats(&mut res, &repo_diags, args.sample_limit);
+        }
         results.push(res);
     }
 
@@ -228,30 +262,16 @@ fn run_single_case(
     base_cfg: &EffectiveConfig,
     case_dir: &Path,
     rel_case: &str,
+    spec: &CaseSpec,
+    rule: &str,
 ) -> Result<CaseResult, AppError> {
-    let spec = load_case_spec(case_dir, rel_case)?;
-    let rule = spec
-        .rule
-        .clone()
-        .unwrap_or_else(|| rel_case.to_string());
     if rule.trim().is_empty() {
         return Err(AppError::Config(format!(
             "fixture case '{rel_case}' must specify `rule` in case.yaml or be nested under a rule-named directory"
         )));
     }
 
-    let case_cfg = match spec.config.as_deref() {
-        Some(cfg_rel) => {
-            let confined = resolve_confined_rel_path(repo_root, cfg_rel, "fixture config")?
-                .ok_or_else(|| {
-                    AppError::Config(format!(
-                        "fixture case '{rel_case}' references missing config '{cfg_rel}'"
-                    ))
-                })?;
-            config::load_config(repo_root, Some(&confined))?
-        }
-        None => base_cfg.clone(),
-    };
+    let case_cfg = load_case_config(repo_root, base_cfg, spec, rel_case)?;
 
     let mut failures = Vec::new();
     let pass_dir = case_dir.join("pass");
@@ -259,16 +279,16 @@ fn run_single_case(
 
     if pass_dir.is_dir() {
         reject_symlinks_recursive(&pass_dir, "fixture pass/ directory")?;
-        let diags = run_static_check_on_tree(&pass_dir, &case_cfg, &rule)?;
-        verify_pass_tree(&rule, &diags, &mut failures);
+        let diags = run_static_check_on_tree(&pass_dir, &case_cfg, rule)?;
+        verify_pass_tree(rule, &diags, &mut failures);
     }
 
     if !fail_dir.is_dir() {
         failures.push("missing required `fail/` directory".to_string());
     } else {
         reject_symlinks_recursive(&fail_dir, "fixture fail/ directory")?;
-        let diags = run_static_check_on_tree(&fail_dir, &case_cfg, &rule)?;
-        verify_fail_tree(&rule, &spec.fail_expect, &diags, &mut failures);
+        let diags = run_static_check_on_tree(&fail_dir, &case_cfg, rule)?;
+        verify_fail_tree(rule, &spec.fail_expect, &diags, &mut failures);
     }
 
     Ok(CaseResult {
@@ -277,10 +297,77 @@ fn run_single_case(
         } else {
             rel_case.to_string()
         },
-        rule,
+        rule: rule.to_string(),
         passed: failures.is_empty(),
         failures,
+        repo_existing_count: None,
+        repo_samples: Vec::new(),
     })
+}
+
+fn load_case_config(
+    repo_root: &Path,
+    base_cfg: &EffectiveConfig,
+    spec: &CaseSpec,
+    rel_case: &str,
+) -> Result<EffectiveConfig, AppError> {
+    match spec.config.as_deref() {
+        Some(cfg_rel) => {
+            let confined = resolve_confined_rel_path(repo_root, cfg_rel, "fixture config")?
+                .ok_or_else(|| {
+                    AppError::Config(format!(
+                        "fixture case '{rel_case}' references missing config '{cfg_rel}'"
+                    ))
+                })?;
+            config::load_config(repo_root, Some(&confined))
+        }
+        None => Ok(base_cfg.clone()),
+    }
+}
+
+fn scan_repo_for_case(
+    repo_root: &Path,
+    base_cfg: &EffectiveConfig,
+    spec: &CaseSpec,
+    rel_case: &str,
+    fixture_exclude: &str,
+    rule: &str,
+    cached_base_diags: &mut Option<Vec<Diagnostic>>,
+) -> Result<Vec<Diagnostic>, AppError> {
+    if spec.config.is_none() {
+        if cached_base_diags.is_none() {
+            let mut scan_cfg = base_cfg.clone();
+            if !scan_cfg.exclude.iter().any(|e| e == fixture_exclude) {
+                scan_cfg.exclude.push(fixture_exclude.to_string());
+            }
+            *cached_base_diags = Some(run_static_check_on_tree(repo_root, &scan_cfg, rule)?);
+        }
+        return Ok(cached_base_diags.clone().unwrap_or_default());
+    }
+    let mut scan_cfg = load_case_config(repo_root, base_cfg, spec, rel_case)?;
+    if !scan_cfg.exclude.iter().any(|e| e == fixture_exclude) {
+        scan_cfg.exclude.push(fixture_exclude.to_string());
+    }
+    run_static_check_on_tree(repo_root, &scan_cfg, rule)
+}
+
+fn attach_repo_scan_stats(res: &mut CaseResult, repo_diags: &[Diagnostic], sample_limit: usize) {
+    let matched: Vec<&Diagnostic> = repo_diags
+        .iter()
+        .filter(|d| d.rule_id == res.rule)
+        .collect();
+    res.repo_existing_count = Some(matched.len());
+    res.repo_samples = matched
+        .into_iter()
+        .take(sample_limit)
+        .map(|d| {
+            if d.line > 0 {
+                format!("{}:{} | {}", d.file, d.line, d.message)
+            } else {
+                format!("{} | {}", d.file, d.message)
+            }
+        })
+        .collect();
 }
 
 fn load_case_spec(case_dir: &Path, rel_case: &str) -> Result<CaseSpec, AppError> {
@@ -327,7 +414,7 @@ fn run_static_check_on_tree(
     raw_diags.extend(super::check_primitive_entries(cfg, &files));
     raw_diags.extend(super::rule_health::collect_empty_rule_diagnostics(cfg, &file_paths));
 
-    let (after_inline, _) = super::filter_disabled_and_suppressed(cfg, raw_diags, &pat.ignores);
+    let (after_inline, _) = super::filter_disabled_and_suppressed(cfg, raw_diags, &pat.ignores, None);
     let should_apply_baseline = cfg.baseline.path.as_deref().is_some_and(|rel| {
         target_rule.starts_with("meta/baseline-")
             || std::fs::symlink_metadata(tree_root.join(rel)).is_ok()
@@ -340,7 +427,8 @@ fn run_static_check_on_tree(
             after_inline,
             &files,
             config_file,
-            true,
+            super::baseline::BaselineStaleMode::FullRepo,
+            None,
             |d| !super::is_unsuppressible(d),
         )?
         .diagnostics
@@ -419,9 +507,16 @@ fn render_agent(report: &SelfTestReport) -> String {
     let mut out = String::new();
     for c in &report.cases {
         let status = if c.passed { "PASS" } else { "FAIL" };
-        let _ = writeln!(out, "{status} {} | rule={}", c.name, c.rule);
+        if let Some(cnt) = c.repo_existing_count {
+            let _ = writeln!(out, "{status} {} | rule={} repo_existing={cnt}", c.name, c.rule);
+        } else {
+            let _ = writeln!(out, "{status} {} | rule={}", c.name, c.rule);
+        }
         for f in &c.failures {
             let _ = writeln!(out, "  detail: {f}");
+        }
+        for s in &c.repo_samples {
+            let _ = writeln!(out, "  sample: {s}");
         }
     }
     let _ = writeln!(
@@ -436,9 +531,20 @@ fn render_human(report: &SelfTestReport) -> String {
     let mut out = String::new();
     for c in &report.cases {
         let status = if c.passed { "PASS" } else { "FAIL" };
-        let _ = writeln!(out, "[{status}] {} (rule: {})", c.name, c.rule);
+        if let Some(cnt) = c.repo_existing_count {
+            let _ = writeln!(
+                out,
+                "[{status}] {} (rule: {}, repo existing: {cnt})",
+                c.name, c.rule
+            );
+        } else {
+            let _ = writeln!(out, "[{status}] {} (rule: {})", c.name, c.rule);
+        }
         for f in &c.failures {
             let _ = writeln!(out, "  - {f}");
+        }
+        for s in &c.repo_samples {
+            let _ = writeln!(out, "  sample: {s}");
         }
     }
     let _ = writeln!(

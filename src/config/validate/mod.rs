@@ -42,8 +42,28 @@ pub(crate) fn validate_plugins(plugins: &[PluginConfig]) -> Result<(), AppError>
     Ok(())
 }
 
+fn validate_warn_pair(
+    scope: &str,
+    warn_field: &str,
+    max_field: &str,
+    warn: Option<usize>,
+    max: usize,
+) -> Result<(), AppError> {
+    if let Some(w) = warn {
+        if w == 0 || w >= max {
+            return Err(AppError::Config(format!(
+                "`{scope}.{warn_field}` ({w}) must be > 0 and < `{scope}.{max_field}` ({max})"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_size(size: &SizeConfig) -> Result<(), AppError> {
     validate_globs("size.exclude", &size.exclude)?;
+    validate_warn_pair("size", "warn_file_lines", "max_file_lines", size.warn_file_lines, size.max_file_lines)?;
+    validate_warn_pair("size", "warn_func_lines", "max_func_lines", size.warn_func_lines, size.max_func_lines)?;
+    validate_warn_pair("size", "warn_cyclomatic", "max_cyclomatic", size.warn_cyclomatic, size.max_cyclomatic)?;
     for (i, ov) in size.overrides.iter().enumerate() {
         if ov.paths.is_empty() {
             return Err(AppError::Config(format!(
@@ -51,6 +71,28 @@ pub(crate) fn validate_size(size: &SizeConfig) -> Result<(), AppError> {
             )));
         }
         validate_globs(&format!("size.overrides[{i}].paths"), &ov.paths)?;
+        let scope = format!("size.overrides[{i}]");
+        validate_warn_pair(
+            &scope,
+            "warn_file_lines",
+            "max_file_lines",
+            ov.warn_file_lines.or(size.warn_file_lines),
+            ov.max_file_lines.unwrap_or(size.max_file_lines),
+        )?;
+        validate_warn_pair(
+            &scope,
+            "warn_func_lines",
+            "max_func_lines",
+            ov.warn_func_lines.or(size.warn_func_lines),
+            ov.max_func_lines.unwrap_or(size.max_func_lines),
+        )?;
+        validate_warn_pair(
+            &scope,
+            "warn_cyclomatic",
+            "max_cyclomatic",
+            ov.warn_cyclomatic.or(size.warn_cyclomatic),
+            ov.max_cyclomatic.unwrap_or(size.max_cyclomatic),
+        )?;
     }
     Ok(())
 }

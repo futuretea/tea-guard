@@ -242,3 +242,51 @@ fn stale_overrides_skip_mixed_tightening_and_exclude_tests_masks_test_overrides(
     let test_ov = matches.iter().find(|m| m.glob == "tests/**").unwrap();
     assert_eq!(test_ov.matched_files, 0, "exclude_tests should make tests/** override a zombie");
 }
+
+#[test]
+fn dual_thresholds_emit_warn_with_distinct_fingerprint_and_error_without_duplicate() {
+    use crate::model::assign_fingerprints;
+
+    let cfg = SizeConfig {
+        warn_file_lines: Some(10),
+        max_file_lines: 20,
+        warn_func_lines: Some(4),
+        max_func_lines: 8,
+        warn_cyclomatic: Some(2),
+        max_cyclomatic: 4,
+        ..SizeConfig::default()
+    };
+
+    // 1. 15 lines -> Warn only; 25 lines -> Error only, with distinct fingerprint from Warn
+    let f_warn = vec![FileSnapshot { rel_path: "src/a.rs".into(), content: make_lines(15), line_count: 15 }];
+    let mut d_warn = run_size(&cfg, &f_warn, &HashMap::new(), None).unwrap();
+    assign_fingerprints(&mut d_warn);
+    assert_eq!(d_warn.len(), 1);
+    assert_eq!(d_warn[0].rule_id, "size/file-lines");
+    assert_eq!(d_warn[0].severity, Severity::Warn);
+
+    let f_err = vec![FileSnapshot { rel_path: "src/a.rs".into(), content: make_lines(25), line_count: 25 }];
+    let mut d_err = run_size(&cfg, &f_err, &HashMap::new(), None).unwrap();
+    assign_fingerprints(&mut d_err);
+    assert_eq!(d_err.len(), 1, "should not emit duplicate warn when error fires: {d_err:?}");
+    assert_eq!(d_err[0].severity, Severity::Error);
+    assert_ne!(
+        d_warn[0].fingerprint, d_err[0].fingerprint,
+        "Warn and Error fingerprints must differ so baselined Warn never masks upgraded Error"
+    );
+
+    // 2. Function warn_func_lines & warn_cyclomatic
+    let src = "export function mid(x: number) {\n  if (x === 1) return 1;\n  if (x === 2) return 2;\n  const y = x + 1;\n  return y;\n}\n";
+    let dir = TempDir::new().unwrap();
+    let files = vec![FileSnapshot {
+        rel_path: "src/fn.ts".into(),
+        line_count: src.lines().count(),
+        content: src.to_string(),
+    }];
+    let ctx = ResolverContext::build(dir.path(), &files, &LanguagesConfig::default()).unwrap();
+    let parsed = parse_all(&files, &ctx);
+    let parsed_map: HashMap<&str, &ParsedFile> = parsed.iter().map(|p| (p.rel_path.as_str(), p)).collect();
+    let f_diags = run_size(&cfg, &files, &parsed_map, None).unwrap();
+    assert!(f_diags.iter().any(|d| d.rule_id == "size/func-lines" && d.severity == Severity::Warn));
+    assert!(f_diags.iter().any(|d| d.rule_id == "size/func-cyclomatic" && d.severity == Severity::Warn));
+}

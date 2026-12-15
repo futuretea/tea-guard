@@ -254,4 +254,95 @@ mod tests {
         assert!(!hist.commits[1].is_fix);
         assert_eq!(hist.commits[0].files[0].0, "src/db/a.ts");
     }
+
+    #[test]
+    fn diff_three_dot_resolves_merge_base_and_rejects_non_head_rhs() {
+        let repo = init_temp_git_repo();
+        std::fs::create_dir_all(repo.path().join("src")).unwrap();
+        std::fs::write(repo.path().join("src/a.ts"), "l1\nl2\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "-m", "feat: base"]);
+        let base_branch = String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", "--abbrev-ref", "HEAD"])
+                .current_dir(repo.path())
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+
+        run_git(repo.path(), &["checkout", "-b", "feature/test"]);
+        std::fs::write(repo.path().join("src/a.ts"), "l1\nl2\nl3\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "-m", "feat: branch commit"]);
+        // Advance base branch independently to ensure merge-base (not base tip) is used
+        run_git(repo.path(), &["checkout", &base_branch]);
+        std::fs::write(repo.path().join("src/base_only.ts"), "export const b = 1;\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "-m", "feat: base advance"]);
+        run_git(repo.path(), &["checkout", "feature/test"]);
+        // Unstaged working-tree change on top of branch commit
+        std::fs::write(repo.path().join("src/wip.ts"), "export const w = 1;\n").unwrap();
+
+        let scanned = scan_repo(repo.path(), &[]).unwrap();
+        let spec_open = format!("{base_branch}...");
+        let b1 = git::load_diff_baseline(repo.path(), &spec_open, &scanned, &[]).unwrap();
+        assert!(b1.changed_files.contains("src/a.ts"));
+        assert!(b1.changed_files.contains("src/wip.ts"));
+        assert_eq!(b1.base_line_counts.get("src/a.ts"), Some(&2));
+        assert!(!b1.deleted_files.contains("src/base_only.ts"));
+
+        let spec_head = format!("{base_branch}...HEAD");
+        let b2 = git::load_diff_baseline(repo.path(), &spec_head, &scanned, &[]).unwrap();
+        assert_eq!(b1.changed_files, b2.changed_files);
+
+        let bad_rhs = format!("{base_branch}...{base_branch}");
+        let err = git::load_diff_baseline(repo.path(), &bad_rhs, &scanned, &[]);
+        assert!(matches!(err, Err(AppError::Git(_))));
+    }
+
+    #[test]
+    fn subdir_root_strips_git_prefix_for_history_and_diff_without_losing_commits() {
+        let repo = init_temp_git_repo();
+        let web_dir = repo.path().join("packages/web");
+        let other_dir = repo.path().join("packages/other");
+        std::fs::create_dir_all(web_dir.join("src")).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+        std::fs::write(web_dir.join("src/app.ts"), "l1\nl2\n").unwrap();
+        std::fs::write(web_dir.join("src/drop.ts"), "x\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "-m", "feat: init web"]);
+
+        // Add unrelated commits in packages/other that would exhaust max_commits=2 without `-- .`
+        for i in 0..3 {
+            std::fs::write(other_dir.join("noise.ts"), format!("export const n = {i};\n")).unwrap();
+            run_git(repo.path(), &["add", "."]);
+            run_git(repo.path(), &["commit", "-m", &format!("chore: other {i}")]);
+        }
+
+        // Modify, delete, and add untracked inside packages/web; also delete outside packages/web
+        std::fs::write(web_dir.join("src/app.ts"), "l1\nl2\nl3\n").unwrap();
+        std::fs::remove_file(web_dir.join("src/drop.ts")).unwrap();
+        std::fs::write(web_dir.join("src/new.ts"), "export const n = 1;\n").unwrap();
+        std::fs::remove_file(other_dir.join("noise.ts")).unwrap();
+
+        let hist = git::load_git_history(&web_dir, 14, 2);
+        assert!(hist.is_git_repo && hist.has_commits);
+        assert_eq!(hist.commits.len(), 1);
+        let hist_paths: Vec<&str> = hist.commits[0].files.iter().map(|(p, _, _)| p.as_str()).collect();
+        assert!(hist_paths.contains(&"src/app.ts"), "got {hist_paths:?}");
+        assert!(!hist_paths.iter().any(|p| p.starts_with("packages/")));
+
+        let scanned = scan_repo(&web_dir, &[]).unwrap();
+        let baseline = git::load_diff_baseline(&web_dir, "HEAD", &scanned, &[]).unwrap();
+        assert!(baseline.changed_files.contains("src/app.ts"));
+        assert!(baseline.changed_files.contains("src/new.ts"));
+        assert!(baseline.deleted_files.contains("src/drop.ts"));
+        assert!(!baseline.deleted_files.iter().any(|p| p.contains("other")));
+        assert_eq!(baseline.base_line_counts.get("src/app.ts"), Some(&2));
+        assert!(baseline.is_line_changed("src/app.ts", 3));
+    }
 }

@@ -124,7 +124,7 @@ pub fn extract_comments(root: Node<'_>, src: &str) -> Vec<CommentLine> {
     while let Some(node) = stack.pop() {
         if matches!(
             node.kind(),
-            "comment" | "line_comment" | "block_comment" | "multiline_comment"
+            "comment" | "line_comment" | "block_comment" | "multiline_comment" | "doc_comment"
         ) {
             let start_row = node.start_position().row;
             let first_inline = has_code_before_on_line(src, node.start_byte());

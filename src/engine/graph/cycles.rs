@@ -209,6 +209,7 @@ pub(super) fn check_no_cycles(
                 CycleGranularity::File => "Circular dependency",
                 CycleGranularity::Dir => "Directory circular dependency",
             };
+            let scc_members: Vec<String> = scc.iter().map(|&i| nodes[i].clone()).collect();
             diags.push(
                 Diagnostic::new(
                     "graph/no-cycles",
@@ -218,7 +219,8 @@ pub(super) fn check_no_cycles(
                     line,
                     format!("{kind} detected ({}): {chain}", rule.name),
                 )
-                .with_hint("Break the cycle by extracting shared abstractions into a lower module"),
+                .with_hint("Break the cycle by extracting shared abstractions into a lower module")
+                .with_related_files(scc_members),
             );
         }
     }

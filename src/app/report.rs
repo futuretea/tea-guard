@@ -1,11 +1,14 @@
+use super::baseline;
+use super::scope::ScopeFilter;
 use crate::cli::ReportArgs;
 use crate::config::{self, EffectiveConfig};
 use crate::engine::{co_change, docs, graph, openapi, pattern, radar, size, sql, structure};
 use crate::fs::{self, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
-    ignore_matches_diag, is_test_path, normalize_rel_path, AppError, IgnoreDirective, ImportEdge,
-    Language, RadarInput, RuleMatchCount, SourceFileMeta, StaleIgnoreEntry, UnresolvedImport,
+    ignore_matches_diag, is_test_path, normalize_rel_path, AppError, BaselineSummary, CommentLine,
+    IgnoreDirective, ImportEdge, Language, RadarInput, RuleMatchCount, SourceFileMeta,
+    StaleIgnoreEntry, UnresolvedImport,
 };
 use crate::output;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -33,6 +36,7 @@ pub(super) fn cmd_report(
     explicit_config: Option<&Path>,
     args: &ReportArgs,
 ) -> Result<(String, i32), AppError> {
+    let scope = ScopeFilter::compile(&args.scope)?;
     let cfg = config::load_config(repo_root, explicit_config)?;
     let files = fs::scan_repo(repo_root, &cfg.exclude)?;
     let resolver_ctx = ResolverContext::build(repo_root, &files, &cfg.languages)?;
@@ -48,6 +52,15 @@ pub(super) fn cmd_report(
         .filter(|f| !args.exclude_tests || !is_test_path(&f.rel_path))
         .map(|f| (f.rel_path.clone(), f.line_count))
         .collect();
+    let file_comments: BTreeMap<String, Vec<CommentLine>> = parsed_files
+        .iter()
+        .filter(|pf| !args.exclude_tests || !is_test_path(&pf.rel_path))
+        .map(|pf| (pf.rel_path.clone(), pf.comments.clone()))
+        .collect();
+
+    let (scope_files, scope_dirs) = build_scope_masks(scope.as_ref(), &file_paths);
+    let mut extra_warnings = Vec::new();
+    let baseline_summary = load_report_baseline_summary(repo_root, &cfg, scope.as_ref(), &mut extra_warnings)?;
 
     let rule_matches = collect_all_rule_matches(&cfg, &file_paths);
     let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(&files, &parsed_map);
@@ -81,12 +94,78 @@ pub(super) fn cmd_report(
         entrypoint_files,
         stale_ignores,
         stale_overrides,
+        file_comments,
+        scope_patterns: scope.as_ref().map(|s| s.raw_patterns().to_vec()).unwrap_or_default(),
+        scope_files,
+        scope_dirs,
+        extra_bucket_names: cfg.structure.forbid_dir_names.clone(),
+        baseline_summary,
+        extra_warnings,
     };
 
     // Report mode is strictly read-only: never invokes engine::plugin and always exits 0 when config is valid
     let report = radar::run_radar(&cfg.radar, &cfg.graph, &input);
     let rendered = output::render_radar(&report, args.format, args.verbose);
     Ok((rendered, 0))
+}
+
+fn build_scope_masks(
+    scope: Option<&ScopeFilter>,
+    file_paths: &[String],
+) -> (Option<BTreeSet<String>>, Option<BTreeSet<String>>) {
+    let Some(sf) = scope else {
+        return (None, None);
+    };
+    let mut files = BTreeSet::new();
+    let mut dirs = BTreeSet::new();
+    for raw in file_paths {
+        let norm = normalize_rel_path(raw);
+        if sf.matches_file(&norm) {
+            files.insert(norm.clone());
+            let dir = norm
+                .rsplit_once('/')
+                .map_or_else(|| ".".to_string(), |(d, _)| d.to_string());
+            dirs.insert(dir.clone());
+            let mut cur = dir;
+            while cur != "." {
+                if let Some((parent, _)) = cur.rsplit_once('/') {
+                    if sf.matches_dir(parent) {
+                        dirs.insert(parent.to_string());
+                    }
+                    cur = parent.to_string();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    (Some(files), Some(dirs))
+}
+
+fn load_report_baseline_summary(
+    repo_root: &Path,
+    cfg: &EffectiveConfig,
+    scope: Option<&ScopeFilter>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<BaselineSummary>, AppError> {
+    let scope_pred = scope.map(|sf| move |p: &str| sf.matches_baseline_path(p));
+    let scope_ref: Option<&dyn Fn(&str) -> bool> = scope_pred.as_ref().map(|f| f as &dyn Fn(&str) -> bool);
+    match baseline::summarize_baseline_file(repo_root, &cfg.baseline, scope_ref) {
+        Ok(Some(data)) => Ok(Some(BaselineSummary {
+            path: data.path,
+            total: data.total,
+            by_rule: data.by_rule,
+        })),
+        Ok(None) => Ok(None),
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains("escapes repository root") || msg.contains("without '..'") {
+                return Err(err);
+            }
+            warnings.push(format!("Skipping baseline summary: {msg}"));
+            Ok(None)
+        }
+    }
 }
 
 type ParsedRadarData = (

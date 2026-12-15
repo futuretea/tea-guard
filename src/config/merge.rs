@@ -14,8 +14,11 @@ use std::collections::HashSet;
 #[serde(deny_unknown_fields)]
 pub(super) struct RawSizeConfig {
     pub(super) enabled: Option<bool>,
+    pub(super) warn_file_lines: Option<usize>,
     pub(super) max_file_lines: Option<usize>,
+    pub(super) warn_func_lines: Option<usize>,
     pub(super) max_func_lines: Option<usize>,
+    pub(super) warn_cyclomatic: Option<usize>,
     pub(super) max_cyclomatic: Option<usize>,
     pub(super) legacy_growth_limit: Option<usize>,
     pub(super) legacy_func_growth_limit: Option<usize>,
@@ -216,8 +219,11 @@ fn merge_raw_size(
             };
             Some(RawSizeConfig {
                 enabled: c.enabled.or(p.enabled),
+                warn_file_lines: c.warn_file_lines.or(p.warn_file_lines),
                 max_file_lines: c.max_file_lines.or(p.max_file_lines),
+                warn_func_lines: c.warn_func_lines.or(p.warn_func_lines),
                 max_func_lines: c.max_func_lines.or(p.max_func_lines),
+                warn_cyclomatic: c.warn_cyclomatic.or(p.warn_cyclomatic),
                 max_cyclomatic: c.max_cyclomatic.or(p.max_cyclomatic),
                 legacy_growth_limit: c.legacy_growth_limit.or(p.legacy_growth_limit),
                 legacy_func_growth_limit: c.legacy_func_growth_limit.or(p.legacy_func_growth_limit),

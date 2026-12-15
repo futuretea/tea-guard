@@ -1,11 +1,13 @@
 mod fingerprint;
 mod lang;
+mod radar;
 
 pub use fingerprint::{
     assign_fingerprints, assign_fingerprints_with_diff_priority, compute_fingerprint,
     is_valid_fingerprint, normalize_snippet_anchor,
 };
 pub use lang::{is_test_path, Language};
+pub use radar::*;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,6 +25,70 @@ pub fn normalize_rel_path(path: &str) -> String {
         parts.push(segment);
     }
     parts.join("/")
+}
+
+/// Extract a case-sensitive word-bounded debt marker (`TODO`, `FIXME`, `HACK`, `XXX`) from comment text.
+pub fn extract_todo_marker(text: &str) -> Option<&'static str> {
+    const MARKERS: &[&str] = &["TODO", "FIXME", "HACK", "XXX"];
+    let bytes = text.as_bytes();
+    for &marker in MARKERS {
+        let mbytes = marker.as_bytes();
+        let mut idx = 0;
+        while idx + mbytes.len() <= bytes.len() {
+            if let Some(pos) = text[idx..].find(marker) {
+                let start = idx + pos;
+                let end = start + mbytes.len();
+                let left_ok = start == 0 || !is_word_byte(bytes[start - 1]);
+                let right_ok = end == bytes.len() || !is_word_byte(bytes[end]);
+                if left_ok && right_ok {
+                    return Some(marker);
+                }
+                idx = start + 1;
+            } else {
+                break;
+            }
+        }
+    }
+    None
+}
+
+/// Return true if `text` contains a tracking reference (`#<digits>`, `http(s)://`, or `KEY-<digits>`).
+pub fn has_tracking_link(text: &str) -> bool {
+    if text.contains("http://") || text.contains("https://") {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    has_hash_issue_ref(bytes) || has_jira_key_ref(bytes)
+}
+
+fn has_hash_issue_ref(bytes: &[u8]) -> bool {
+    bytes.iter().enumerate().any(|(i, &b)| {
+        b == b'#'
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+    })
+}
+
+fn has_jira_key_ref(bytes: &[u8]) -> bool {
+    for (i, &b) in bytes.iter().enumerate() {
+        if b != b'-' || i < 2 || i + 1 >= bytes.len() || !bytes[i + 1].is_ascii_digit() {
+            continue;
+        }
+        let mut start = i;
+        while start > 0 && bytes[start - 1].is_ascii_uppercase() {
+            start -= 1;
+        }
+        let prefix_len = i - start;
+        if (2..=10).contains(&prefix_len) && (start == 0 || !is_word_byte(bytes[start - 1])) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 pub fn ignore_matches_diag(ig: &IgnoreDirective, diag: &Diagnostic) -> bool {
@@ -110,6 +176,8 @@ pub struct Diagnostic {
     pub fingerprint_key: Option<String>,
     #[serde(skip)]
     pub suppressible: bool,
+    #[serde(skip)]
+    pub related_files: Vec<String>,
 }
 
 impl Diagnostic {
@@ -133,6 +201,7 @@ impl Diagnostic {
             fingerprint: String::new(),
             fingerprint_key: None,
             suppressible: true,
+            related_files: Vec::new(),
         }
     }
 
@@ -153,6 +222,11 @@ impl Diagnostic {
 
     pub fn unsuppressible(mut self) -> Self {
         self.suppressible = false;
+        self
+    }
+
+    pub fn with_related_files(mut self, files: Vec<String>) -> Self {
+        self.related_files = files.into_iter().map(|f| normalize_rel_path(&f)).collect();
         self
     }
 }
@@ -351,13 +425,6 @@ pub struct SourceFileMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OrphanEntry {
-    pub file: String,
-    pub loc: usize,
-    pub language: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaleIgnoreEntry {
     pub file: String,
     pub line: usize,
@@ -391,95 +458,6 @@ pub struct RepoInitProfile {
     pub openapi_active: bool,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct RadarInput {
-    pub file_lines: BTreeMap<String, usize>,
-    pub rule_matches: Vec<RuleMatchCount>,
-    pub ignores: Vec<IgnoreDirective>,
-    pub unresolved_imports: Vec<UnresolvedImport>,
-    pub git_history: GitHistory,
-    pub source_files: Vec<SourceFileMeta>,
-    pub import_edges: Vec<ImportEdge>,
-    pub rust_mod_targets: BTreeSet<String>,
-    pub go_main_files: BTreeSet<String>,
-    pub entrypoint_files: BTreeSet<String>,
-    pub stale_ignores: Vec<StaleIgnoreEntry>,
-    pub stale_overrides: Vec<StaleOverrideEntry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HotspotEntry {
-    pub file: String,
-    pub touches: usize,
-    pub loc: usize,
-    pub score: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FixStreakAlert {
-    pub directory: String,
-    pub consecutive_fixes: usize,
-    pub recent_commits: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ZombieRule {
-    pub rule_id: String,
-    pub engine: EngineKind,
-    pub glob: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileGrowthEntry {
-    pub file: String,
-    pub net_lines_added: i64,
-    pub current_loc: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CrossDomainFixEntry {
-    pub isolate_rule: String,
-    pub commit: String,
-    pub domain_count: usize,
-    pub file_count: usize,
-    pub domains: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrimitiveBypassEntry {
-    pub stack: String,
-    pub external: String,
-    pub wrapper: String,
-    pub wrapper_callers: usize,
-    pub bypass_count: usize,
-    pub sample_files: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RadarReport {
-    pub schema_version: u32,
-    pub git_available: bool,
-    pub warnings: Vec<String>,
-    pub hotspots: Vec<HotspotEntry>,
-    pub fix_streak_alerts: Vec<FixStreakAlert>,
-    pub large_file_growth: Vec<FileGrowthEntry>,
-    pub zombie_rules: Vec<ZombieRule>,
-    pub ignore_count: usize,
-    pub ignores_by_rule: BTreeMap<String, usize>,
-    pub unresolved_import_count: usize,
-    pub unresolved_imports: Vec<UnresolvedImport>,
-    pub orphan_count: usize,
-    pub orphan_files: Vec<OrphanEntry>,
-    pub stale_ignores: Vec<StaleIgnoreEntry>,
-    pub stale_overrides: Vec<StaleOverrideEntry>,
-    #[serde(default)]
-    pub cross_domain_fix_count: usize,
-    #[serde(default)]
-    pub cross_domain_fixes: Vec<CrossDomainFixEntry>,
-    #[serde(default)]
-    pub primitive_bypasses: Vec<PrimitiveBypassEntry>,
-}
-
 fn is_zero(v: &usize) -> bool {
     *v == 0
 }
@@ -490,6 +468,8 @@ pub struct CheckReport {
     pub mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_base: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
     pub scanned_files: usize,
     pub diagnostics: Vec<Diagnostic>,
     pub suppressed_count: usize,

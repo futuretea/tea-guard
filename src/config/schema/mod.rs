@@ -23,6 +23,12 @@ pub const DEFAULT_PRESETS: &[&str] = &[
     "no-only-tests",
 ];
 
+pub const OPT_IN_PRESETS: &[&str] = &["no-bare-todo"];
+
+pub fn is_known_preset(name: &str) -> bool {
+    DEFAULT_PRESETS.contains(&name) || OPT_IN_PRESETS.contains(&name)
+}
+
 pub const MAX_PLUGIN_TIMEOUT_MS: u64 = 300_000;
 pub const DEFAULT_PLUGIN_TIMEOUT_MS: u64 = 30_000;
 
@@ -207,6 +213,10 @@ pub struct RadarConfig {
     pub bypass_ignore: Vec<String>,
     #[serde(default = "default_top_bypasses")]
     pub top_bypasses: usize,
+    #[serde(default = "default_top_dirs")]
+    pub top_dirs: usize,
+    #[serde(default = "default_top_todos")]
+    pub top_todos: usize,
 }
 
 impl Default for RadarConfig {
@@ -224,6 +234,8 @@ impl Default for RadarConfig {
             bypass_min_wrapper_callers: 3,
             bypass_ignore: Vec::new(),
             top_bypasses: 10,
+            top_dirs: 10,
+            top_todos: 10,
         }
     }
 }
@@ -291,5 +303,11 @@ fn default_bypass_min_wrapper_callers() -> usize {
     3
 }
 fn default_top_bypasses() -> usize {
+    10
+}
+fn default_top_dirs() -> usize {
+    10
+}
+fn default_top_todos() -> usize {
     10
 }

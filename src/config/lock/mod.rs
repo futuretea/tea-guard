@@ -1,10 +1,10 @@
 mod sections;
 
-use crate::config::schema::{is_rule_locked, EffectiveConfig, LockedConfig, PrimitiveRule};
+use crate::config::schema::{
+    is_known_preset, is_rule_locked, EffectiveConfig, LockedConfig, PrimitiveRule,
+};
 use crate::model::AppError;
 use std::collections::{BTreeSet, HashSet};
-
-const BUILTIN_PRESETS: &[&str] = &["no-bare-to-throw", "no-empty-catch", "no-only-tests"];
 
 pub(super) fn section_is_locked(locked: &LockedConfig, engine: &str) -> bool {
     let prefix = format!("{engine}/");
@@ -47,7 +47,7 @@ fn disable_canonical_candidates(dis: &str) -> Vec<String> {
     if dis == "no-cycles" {
         out.push("graph/no-cycles".to_string());
     }
-    if BUILTIN_PRESETS.contains(&dis) {
+    if is_known_preset(dis) {
         out.push(format!("pattern/{dis}"));
     }
     out

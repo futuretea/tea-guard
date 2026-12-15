@@ -120,9 +120,15 @@ pub struct GraphConfig {
 pub struct SizeOverride {
     pub paths: Vec<String>,
     #[serde(default)]
+    pub warn_file_lines: Option<usize>,
+    #[serde(default)]
     pub max_file_lines: Option<usize>,
     #[serde(default)]
+    pub warn_func_lines: Option<usize>,
+    #[serde(default)]
     pub max_func_lines: Option<usize>,
+    #[serde(default)]
+    pub warn_cyclomatic: Option<usize>,
     #[serde(default)]
     pub max_cyclomatic: Option<usize>,
     #[serde(default)]
@@ -136,10 +142,16 @@ pub struct SizeOverride {
 pub struct SizeConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub warn_file_lines: Option<usize>,
     #[serde(default = "default_max_file_lines")]
     pub max_file_lines: usize,
+    #[serde(default)]
+    pub warn_func_lines: Option<usize>,
     #[serde(default = "default_max_func_lines")]
     pub max_func_lines: usize,
+    #[serde(default)]
+    pub warn_cyclomatic: Option<usize>,
     #[serde(default = "default_max_cyclomatic")]
     pub max_cyclomatic: usize,
     #[serde(default = "default_legacy_growth_limit")]
@@ -158,8 +170,11 @@ impl Default for SizeConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            warn_file_lines: None,
             max_file_lines: 600,
+            warn_func_lines: None,
             max_func_lines: 80,
+            warn_cyclomatic: None,
             max_cyclomatic: 15,
             legacy_growth_limit: 30,
             legacy_func_growth_limit: 10,

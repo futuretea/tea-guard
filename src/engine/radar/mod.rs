@@ -1,5 +1,7 @@
 mod primitives;
 mod stdlib;
+mod todos;
+mod topology;
 
 use crate::config::{GraphConfig, RadarConfig};
 use crate::model::{
@@ -11,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub fn run_radar(cfg: &RadarConfig, graph: &GraphConfig, input: &RadarInput) -> RadarReport {
     let git_available = input.git_history.is_git_repo && input.git_history.has_commits;
-    let mut warnings = Vec::new();
+    let mut warnings = input.extra_warnings.clone();
     if !input.git_history.is_git_repo {
         warnings.push("Git repository not detected; skipping Git history metrics (hotspots, fix streaks, file growth).".into());
     } else if !input.git_history.has_commits {
@@ -21,13 +23,57 @@ pub fn run_radar(cfg: &RadarConfig, graph: &GraphConfig, input: &RadarInput) -> 
     let (hotspots, fix_streak_alerts, large_file_growth) = if git_available {
         (
             compute_hotspots(cfg, input),
-            compute_fix_streaks(cfg, &input.git_history.commits),
+            compute_fix_streaks(cfg, input),
             compute_file_growth(cfg, input),
         )
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
+    let hygiene = collect_scoped_hygiene(input);
+    let (orphan_count, orphan_files) = compute_orphans(cfg, input);
+    let (cross_domain_fix_count, cross_domain_fixes) = if git_available {
+        primitives::compute_cross_domain_fixes(cfg, graph, &input.git_history.commits)
+    } else {
+        (0, Vec::new())
+    };
 
+    RadarReport {
+        schema_version: 1,
+        git_available,
+        scope: input.scope_patterns.clone(),
+        warnings,
+        hotspots,
+        fix_streak_alerts,
+        large_file_growth,
+        zombie_rules: hygiene.zombie_rules,
+        ignore_count: hygiene.ignore_count,
+        ignores_by_rule: hygiene.ignores_by_rule,
+        unresolved_import_count: hygiene.unresolved_imports.len(),
+        unresolved_imports: hygiene.unresolved_imports,
+        orphan_count,
+        orphan_files,
+        stale_ignores: hygiene.stale_ignores,
+        stale_overrides: hygiene.stale_overrides,
+        cross_domain_fix_count,
+        cross_domain_fixes,
+        primitive_bypasses: primitives::compute_primitive_bypasses(cfg, graph, input),
+        structure_summary: topology::compute_structure_summary(cfg, input),
+        dependency_summary: topology::compute_dependency_summary(cfg, input),
+        todo_summary: todos::compute_todo_summary(cfg, input),
+        baseline_summary: input.baseline_summary.clone(),
+    }
+}
+
+struct ScopedHygiene {
+    zombie_rules: Vec<ZombieRule>,
+    ignore_count: usize,
+    ignores_by_rule: BTreeMap<String, usize>,
+    unresolved_imports: Vec<crate::model::UnresolvedImport>,
+    stale_ignores: Vec<crate::model::StaleIgnoreEntry>,
+    stale_overrides: Vec<crate::model::StaleOverrideEntry>,
+}
+
+fn collect_scoped_hygiene(input: &RadarInput) -> ScopedHygiene {
     let mut zombie_rules: Vec<ZombieRule> = input
         .rule_matches
         .iter()
@@ -36,19 +82,31 @@ pub fn run_radar(cfg: &RadarConfig, graph: &GraphConfig, input: &RadarInput) -> 
         .collect();
     zombie_rules.sort_by(|a, b| (&a.rule_id, &a.glob, a.engine).cmp(&(&b.rule_id, &b.glob, b.engine)));
 
+    let mut ignore_count = 0usize;
     let mut ignores_by_rule: BTreeMap<String, usize> = BTreeMap::new();
     for ignore in &input.ignores {
-        *ignores_by_rule.entry(ignore.rule_id.clone()).or_insert(0) += 1;
+        if input.file_in_scope(&normalize_rel_path(&ignore.file)) {
+            ignore_count += 1;
+            *ignores_by_rule.entry(ignore.rule_id.clone()).or_insert(0) += 1;
+        }
     }
 
-    let mut unresolved_imports = input.unresolved_imports.clone();
+    let mut unresolved_imports: Vec<crate::model::UnresolvedImport> = input
+        .unresolved_imports
+        .iter()
+        .filter(|u| input.file_in_scope(&normalize_rel_path(&u.file)))
+        .cloned()
+        .collect();
     unresolved_imports.sort_by(|a, b| {
         (&a.file, a.line, &a.specifier, &a.reason).cmp(&(&b.file, b.line, &b.specifier, &b.reason))
     });
 
-    let (orphan_count, orphan_files) = compute_orphans(cfg, input);
-
-    let mut stale_ignores = input.stale_ignores.clone();
+    let mut stale_ignores: Vec<crate::model::StaleIgnoreEntry> = input
+        .stale_ignores
+        .iter()
+        .filter(|si| input.file_in_scope(&normalize_rel_path(&si.file)))
+        .cloned()
+        .collect();
     stale_ignores.sort_by(|a, b| (&a.file, a.line, &a.rule_id).cmp(&(&b.file, b.line, &b.rule_id)));
 
     let mut stale_overrides = input.stale_overrides.clone();
@@ -56,32 +114,13 @@ pub fn run_radar(cfg: &RadarConfig, graph: &GraphConfig, input: &RadarInput) -> 
         (a.engine, &a.rule_id, &a.target).cmp(&(b.engine, &b.rule_id, &b.target))
     });
 
-    let (cross_domain_fix_count, cross_domain_fixes) = if git_available {
-        primitives::compute_cross_domain_fixes(cfg, graph, &input.git_history.commits)
-    } else {
-        (0, Vec::new())
-    };
-    let primitive_bypasses = primitives::compute_primitive_bypasses(cfg, graph, input);
-
-    RadarReport {
-        schema_version: 1,
-        git_available,
-        warnings,
-        hotspots,
-        fix_streak_alerts,
-        large_file_growth,
+    ScopedHygiene {
         zombie_rules,
-        ignore_count: input.ignores.len(),
+        ignore_count,
         ignores_by_rule,
-        unresolved_import_count: unresolved_imports.len(),
         unresolved_imports,
-        orphan_count,
-        orphan_files,
         stale_ignores,
         stale_overrides,
-        cross_domain_fix_count,
-        cross_domain_fixes,
-        primitive_bypasses,
     }
 }
 
@@ -267,7 +306,8 @@ fn compute_orphans(cfg: &RadarConfig, input: &RadarInput) -> (usize, Vec<OrphanE
         .iter()
         .filter_map(|sf| {
             let norm = normalize_rel_path(&sf.file);
-            if is_builtin_entrypoint(&norm, &sf.language, &input.go_main_files, &input.entrypoint_files)
+            if !input.file_in_scope(&norm)
+                || is_builtin_entrypoint(&norm, &sf.language, &input.go_main_files, &input.entrypoint_files)
                 || user_excludes.is_match(norm.as_str())
                 || is_referenced_source(
                     &norm,
@@ -358,7 +398,12 @@ fn format_commit_ref(commit: &CommitEntry) -> String {
 fn compute_hotspots(cfg: &RadarConfig, input: &RadarInput) -> Vec<HotspotEntry> {
     let mut touch_counts: BTreeMap<String, usize> = BTreeMap::new();
     for commit in &input.git_history.commits {
-        let touched: BTreeSet<String> = commit.files.iter().map(|(p, _, _)| normalize_rel_path(p)).collect();
+        let touched: BTreeSet<String> = commit
+            .files
+            .iter()
+            .map(|(p, _, _)| normalize_rel_path(p))
+            .filter(|p| input.file_in_scope(p))
+            .collect();
         for file in touched {
             *touch_counts.entry(file).or_insert(0) += 1;
         }
@@ -377,11 +422,16 @@ fn compute_hotspots(cfg: &RadarConfig, input: &RadarInput) -> Vec<HotspotEntry> 
     hotspots
 }
 
-fn compute_fix_streaks(cfg: &RadarConfig, commits: &[CommitEntry]) -> Vec<FixStreakAlert> {
+fn compute_fix_streaks(cfg: &RadarConfig, input: &RadarInput) -> Vec<FixStreakAlert> {
     let mut streaks: BTreeMap<String, (bool, Vec<String>)> = BTreeMap::new();
-    for commit in commits {
-        let dirs: BTreeSet<String> =
-            commit.files.iter().map(|(p, _, _)| dir_prefix(p, cfg.dir_depth)).collect();
+    for commit in &input.git_history.commits {
+        let dirs: BTreeSet<String> = commit
+            .files
+            .iter()
+            .map(|(p, _, _)| normalize_rel_path(p))
+            .filter(|p| input.file_in_scope(p))
+            .map(|p| dir_prefix(&p, cfg.dir_depth))
+            .collect();
         for dir in dirs {
             let (broken, recent) = streaks.entry(dir).or_insert_with(|| (false, Vec::new()));
             if !*broken {
@@ -413,8 +463,12 @@ fn compute_file_growth(cfg: &RadarConfig, input: &RadarInput) -> Vec<FileGrowthE
     let mut net_changes: BTreeMap<String, i64> = BTreeMap::new();
     for commit in &input.git_history.commits {
         for (path, added, deleted) in &commit.files {
+            let norm = normalize_rel_path(path);
+            if !input.file_in_scope(&norm) {
+                continue;
+            }
             let delta = (*added as i64).saturating_sub(*deleted as i64);
-            let entry = net_changes.entry(normalize_rel_path(path)).or_insert(0);
+            let entry = net_changes.entry(norm).or_insert(0);
             *entry = entry.saturating_add(delta);
         }
     }

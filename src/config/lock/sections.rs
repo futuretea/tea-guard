@@ -29,23 +29,33 @@ pub(super) fn check_size_lock(
     check_size_overrides(ps, ms, locked)
 }
 
+fn warn_relaxed(parent: Option<usize>, child: Option<usize>) -> bool {
+    parent.is_some_and(|pw| child.is_none_or(|cw| cw > pw))
+}
+
 fn check_size_thresholds(
     ps: &SizeConfig,
     ms: &SizeConfig,
     locked: &LockedConfig,
 ) -> Result<(), AppError> {
     if is_rule_locked(locked, "size/file-lines")
-        && (ms.max_file_lines > ps.max_file_lines || ms.legacy_growth_limit > ps.legacy_growth_limit)
+        && (ms.max_file_lines > ps.max_file_lines
+            || ms.legacy_growth_limit > ps.legacy_growth_limit
+            || warn_relaxed(ps.warn_file_lines, ms.warn_file_lines))
     {
         return Err(AppError::Config("cannot relax locked `size/file-lines` threshold".into()));
     }
     if is_rule_locked(locked, "size/func-lines")
         && (ms.max_func_lines > ps.max_func_lines
-            || ms.legacy_func_growth_limit > ps.legacy_func_growth_limit)
+            || ms.legacy_func_growth_limit > ps.legacy_func_growth_limit
+            || warn_relaxed(ps.warn_func_lines, ms.warn_func_lines))
     {
         return Err(AppError::Config("cannot relax locked `size/func-lines` threshold".into()));
     }
-    if is_rule_locked(locked, "size/func-cyclomatic") && ms.max_cyclomatic > ps.max_cyclomatic {
+    if is_rule_locked(locked, "size/func-cyclomatic")
+        && (ms.max_cyclomatic > ps.max_cyclomatic
+            || warn_relaxed(ps.warn_cyclomatic, ms.warn_cyclomatic))
+    {
         return Err(AppError::Config(
             "cannot relax locked `size/func-cyclomatic` threshold".into(),
         ));
@@ -56,14 +66,17 @@ fn check_size_thresholds(
 fn override_relaxes_locked_size(ps: &SizeConfig, ov: &SizeOverride, locked: &LockedConfig) -> bool {
     let relaxes_file = is_rule_locked(locked, "size/file-lines")
         && (ov.max_file_lines.is_some_and(|v| v > ps.max_file_lines)
-            || ov.legacy_growth_limit.is_some_and(|v| v > ps.legacy_growth_limit));
+            || ov.legacy_growth_limit.is_some_and(|v| v > ps.legacy_growth_limit)
+            || ps.warn_file_lines.is_some_and(|pw| ov.warn_file_lines.is_some_and(|cw| cw > pw)));
     let relaxes_func = is_rule_locked(locked, "size/func-lines")
         && (ov.max_func_lines.is_some_and(|v| v > ps.max_func_lines)
             || ov
                 .legacy_func_growth_limit
-                .is_some_and(|v| v > ps.legacy_func_growth_limit));
+                .is_some_and(|v| v > ps.legacy_func_growth_limit)
+            || ps.warn_func_lines.is_some_and(|pw| ov.warn_func_lines.is_some_and(|cw| cw > pw)));
     let relaxes_cc = is_rule_locked(locked, "size/func-cyclomatic")
-        && ov.max_cyclomatic.is_some_and(|v| v > ps.max_cyclomatic);
+        && (ov.max_cyclomatic.is_some_and(|v| v > ps.max_cyclomatic)
+            || ps.warn_cyclomatic.is_some_and(|pw| ov.warn_cyclomatic.is_some_and(|cw| cw > pw)));
     relaxes_file || relaxes_func || relaxes_cc
 }
 

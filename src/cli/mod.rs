@@ -52,13 +52,21 @@ pub enum Commands {
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// Check changes against a Git revision (default: HEAD in Git repos)
+    /// Check changes against a Git revision or merge-base (`<base>...` / `<base>...HEAD`)
     #[arg(long, conflicts_with = "all")]
     pub diff: Option<String>,
 
     /// Check the entire repository instead of diff mode
     #[arg(long, conflicts_with = "diff")]
     pub all: bool,
+
+    /// Limit reported diagnostics to path(s) or glob(s) while keeping full-repository graph context (repeatable)
+    #[arg(long = "scope", value_name = "PATH|GLOB", conflicts_with_all = ["files", "write_baseline", "prune_baseline"])]
+    pub scope: Vec<String>,
+
+    /// Fast file-local check for specific file(s) without scanning the full repository (ideal for hooks)
+    #[arg(long = "files", value_name = "PATH", num_args = 1.., conflicts_with_all = ["scope", "write_baseline", "prune_baseline"])]
+    pub files: Vec<PathBuf>,
 
     /// Output format
     #[arg(long, value_enum, default_value_t = CheckOutputFormat::Human)]
@@ -74,8 +82,12 @@ pub struct CheckArgs {
     pub trust_plugin: Vec<String>,
 
     /// Write or refresh the configured external baseline file from a full repository scan
-    #[arg(long, conflicts_with = "diff")]
+    #[arg(long, conflicts_with_all = ["diff", "scope", "files", "prune_baseline"])]
     pub write_baseline: bool,
+
+    /// Prune fixed or duplicate entries from the configured baseline file (strictly shrink-only; never adds new violations)
+    #[arg(long, conflicts_with_all = ["diff", "scope", "files", "write_baseline"])]
+    pub prune_baseline: bool,
 
     /// Include unresolved import blind spots in output
     #[arg(long)]
@@ -87,6 +99,10 @@ pub struct ReportArgs {
     /// Output format
     #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
     pub format: OutputFormat,
+
+    /// Limit report metrics to path(s) or glob(s) while keeping full-repository graph context (repeatable)
+    #[arg(long = "scope", value_name = "PATH|GLOB")]
+    pub scope: Vec<String>,
 
     /// Include detailed unresolved import locations
     #[arg(long)]
@@ -113,6 +129,18 @@ pub struct TestArgs {
     /// Repository-relative directory containing pass/fail rule fixtures (defaults to governance.fixtures_dir or .tea-guard/tests)
     #[arg(long)]
     pub fixtures: Option<PathBuf>,
+
+    /// Run only fixture case(s) matching the specified rule ID (repeatable)
+    #[arg(long = "rule", value_name = "RULE_ID")]
+    pub rule: Vec<String>,
+
+    /// Also run a pure-static full-repository scan for tested rule(s) to report existing violation counts and samples
+    #[arg(long)]
+    pub scan_repo: bool,
+
+    /// Maximum number of sample locations to show per rule with `--scan-repo`
+    #[arg(long, default_value_t = 5)]
+    pub sample_limit: usize,
 
     /// Output format
     #[arg(long, value_enum, default_value_t = OutputFormat::Human)]

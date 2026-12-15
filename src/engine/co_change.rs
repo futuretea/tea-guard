@@ -120,7 +120,8 @@ fn eval_rule(
         first_trigger.as_str(),
         1,
         detail,
-    );
+    )
+    .with_related_files(triggers.iter().map(|s| (*s).clone()).collect());
     if let Some(why) = &rule.why {
         diag = diag.with_why(why);
     }

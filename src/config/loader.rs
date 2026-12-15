@@ -5,11 +5,11 @@ use super::schema::governance::{resolve_baseline, resolve_governance};
 use super::schema::openapi::resolve_openapi;
 use super::schema::sql::resolve_sql;
 use super::schema::{
-    validate_baseline, validate_extends, validate_globs, validate_governance, validate_locked,
-    BaselineConfig, CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule,
-    GovernanceConfig, GraphConfig, LanguagesConfig, LockedConfig, NoCyclesRule, OpenApiConfig,
-    PatternConfig, PatternRule, PrimitiveRule, RadarConfig, SizeConfig, SqlConfig, StructureConfig,
-    DEFAULT_PRESETS,
+    is_known_preset, validate_baseline, validate_extends, validate_globs, validate_governance,
+    validate_locked, BaselineConfig, CycleGranularity, DocsConfig, EffectiveConfig,
+    ForbidImportRule, GovernanceConfig, GraphConfig, LanguagesConfig, LockedConfig, NoCyclesRule,
+    OpenApiConfig, PatternConfig, PatternRule, PrimitiveRule, RadarConfig, SizeConfig, SqlConfig,
+    StructureConfig, DEFAULT_PRESETS, OPT_IN_PRESETS,
 };
 use super::validate::{
     validate_co_change, validate_docs, validate_graph, validate_pattern_rules, validate_plugins,
@@ -273,20 +273,24 @@ fn merge_size(
     extends_defaults: bool,
     disabled: &BTreeSet<String>,
 ) -> SizeConfig {
-    let mut size = SizeConfig::default();
-    if let Some(raw) = raw_size {
-        if let Some(v) = raw.enabled { size.enabled = v; }
-        if let Some(v) = raw.max_file_lines { size.max_file_lines = v; }
-        if let Some(v) = raw.max_func_lines { size.max_func_lines = v; }
-        if let Some(v) = raw.max_cyclomatic { size.max_cyclomatic = v; }
-        if let Some(v) = raw.legacy_growth_limit { size.legacy_growth_limit = v; }
-        if let Some(v) = raw.legacy_func_growth_limit { size.legacy_func_growth_limit = v; }
-        if let Some(v) = raw.exclude_tests { size.exclude_tests = v; }
-        if let Some(v) = raw.exclude { size.exclude = v; }
-        if let Some(v) = raw.overrides { size.overrides = v; }
-    } else if !extends_defaults {
-        size.enabled = false;
-    }
+    let d = SizeConfig::default();
+    let mut size = match raw_size {
+        Some(raw) => SizeConfig {
+            enabled: raw.enabled.unwrap_or(d.enabled),
+            warn_file_lines: raw.warn_file_lines.or(d.warn_file_lines),
+            max_file_lines: raw.max_file_lines.unwrap_or(d.max_file_lines),
+            warn_func_lines: raw.warn_func_lines.or(d.warn_func_lines),
+            max_func_lines: raw.max_func_lines.unwrap_or(d.max_func_lines),
+            warn_cyclomatic: raw.warn_cyclomatic.or(d.warn_cyclomatic),
+            max_cyclomatic: raw.max_cyclomatic.unwrap_or(d.max_cyclomatic),
+            legacy_growth_limit: raw.legacy_growth_limit.unwrap_or(d.legacy_growth_limit),
+            legacy_func_growth_limit: raw.legacy_func_growth_limit.unwrap_or(d.legacy_func_growth_limit),
+            exclude_tests: raw.exclude_tests.unwrap_or(d.exclude_tests),
+            exclude: raw.exclude.unwrap_or(d.exclude),
+            overrides: raw.overrides.unwrap_or(d.overrides),
+        },
+        None => SizeConfig { enabled: extends_defaults && d.enabled, ..d },
+    };
     if disabled.contains("size") {
         size.enabled = false;
     }
@@ -399,10 +403,12 @@ fn merge_presets(
     disabled: &BTreeSet<String>,
 ) -> Result<Vec<String>, AppError> {
     for preset in raw_presets {
-        if !DEFAULT_PRESETS.contains(&preset.as_str()) {
+        if !is_known_preset(preset.as_str()) {
+            let mut valid: Vec<&str> = DEFAULT_PRESETS.to_vec();
+            valid.extend_from_slice(OPT_IN_PRESETS);
             return Err(AppError::Config(format!(
                 "unknown pattern preset '{preset}'; expected one of: {}",
-                DEFAULT_PRESETS.join(", ")
+                valid.join(", ")
             )));
         }
     }

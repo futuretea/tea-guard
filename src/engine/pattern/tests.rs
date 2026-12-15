@@ -385,3 +385,27 @@ fn multiline_masked_regex_matches_across_lines_and_respects_diff_hunks() {
     let diff_lines: Vec<usize> = diff.diagnostics.iter().map(|d| d.line).collect();
     assert_eq!(diff_lines, vec![12]);
 }
+
+#[test]
+fn no_bare_todo_preset_runs_on_rust_and_go_and_allows_linked_or_string_literals() {
+    let dir = TempDir::new().unwrap();
+    let rs_src = "const S: &str = \"TODO: string literal\";\n// TODO: bare rust\n// FIXME(#42): linked\nfn f() {}\n";
+    let go_src = "package p\n// HACK: bare go\n// TODO(PROJ-9): tracked\n// TODO: see https://example.com/1\nfunc f() {}\n";
+    let files = vec![
+        FileSnapshot { rel_path: "src/a.rs".into(), content: rs_src.into(), line_count: rs_src.lines().count() },
+        FileSnapshot { rel_path: "pkg/b.go".into(), content: go_src.into(), line_count: go_src.lines().count() },
+    ];
+    let ctx = ResolverContext::build(dir.path(), &files, &LanguagesConfig::default()).unwrap();
+    let parsed = parse_all(&files, &ctx);
+    let parsed_map: HashMap<&str, &ParsedFile> = parsed.iter().map(|p| (p.rel_path.as_str(), p)).collect();
+
+    let cfg = PatternConfig {
+        presets: vec!["no-bare-todo".into()],
+        rules: vec![],
+    };
+    let out = run_pattern(&cfg, &files, &parsed_map, None).unwrap();
+    let mut hits: Vec<(&str, usize)> = out.diagnostics.iter().map(|d| (d.file.as_str(), d.line)).collect();
+    hits.sort();
+    assert_eq!(hits, vec![("pkg/b.go", 2), ("src/a.rs", 2)], "got: {:?}", out.diagnostics);
+    assert!(out.diagnostics.iter().all(|d| d.rule_id == "pattern/no-bare-todo"));
+}

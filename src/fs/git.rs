@@ -87,6 +87,36 @@ pub fn resolve_git_common_dir(repo_root: &Path) -> Option<std::path::PathBuf> {
     (backref_path.parent() == Some(canon_root.as_path())).then_some(canon_common)
 }
 
+fn resolve_git_prefix(repo_root: &Path) -> String {
+    let out = Command::new("git")
+        .args(["rev-parse", "--show-prefix"])
+        .current_dir(repo_root)
+        .output();
+    let Ok(o) = out else {
+        return String::new();
+    };
+    if !o.status.success() {
+        return String::new();
+    }
+    let norm = normalize_rel_path(String::from_utf8_lossy(&o.stdout).trim());
+    if norm.is_empty() {
+        String::new()
+    } else {
+        format!("{norm}/")
+    }
+}
+
+fn strip_git_prefix(raw: &str, prefix: &str) -> Option<String> {
+    let norm = normalize_rel_path(raw.trim());
+    if norm.is_empty() {
+        return None;
+    }
+    if prefix.is_empty() {
+        return Some(norm);
+    }
+    norm.strip_prefix(prefix).map(normalize_rel_path).filter(|p| !p.is_empty())
+}
+
 fn resolve_commit_sha(repo_root: &Path, rev: &str) -> Result<String, AppError> {
     if rev.is_empty() || rev.starts_with('-') || rev.chars().any(|c| c.is_control()) {
         return Err(AppError::Git(format!("invalid git ref: '{rev}'")));
@@ -106,6 +136,41 @@ fn resolve_commit_sha(repo_root: &Path, rev: &str) -> Result<String, AppError> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+fn resolve_diff_base_sha(repo_root: &Path, rev: &str) -> Result<String, AppError> {
+    let Some((left, right)) = rev.split_once("...") else {
+        return resolve_commit_sha(repo_root, rev);
+    };
+    if left.is_empty() || right.contains("...") {
+        return Err(AppError::Git(format!(
+            "invalid merge-base diff spec '{rev}'; expected `<base>...` or `<base>...HEAD`"
+        )));
+    }
+    if !right.is_empty() && right != "HEAD" {
+        return Err(AppError::Git(format!(
+            "unsupported diff range '{rev}': `tea-guard check` compares against the working tree, so only `<base>...` or `<base>...HEAD` is supported"
+        )));
+    }
+    let base_sha = resolve_commit_sha(repo_root, left)?;
+    let out = Command::new("git")
+        .args(["merge-base", &base_sha, "HEAD"])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| AppError::Git(format!("failed to execute git merge-base: {e}")))?;
+    if !out.status.success() {
+        return Err(AppError::Git(format!(
+            "unable to compute merge-base between '{left}' and HEAD (if this is a shallow clone, fetch more history or run with `--all`): {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let merged = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if merged.is_empty() {
+        return Err(AppError::Git(format!(
+            "no common ancestor found between '{left}' and HEAD (try fetching more history or running with `--all`)"
+        )));
+    }
+    Ok(merged)
+}
+
 /// Load diff baseline against `base_ref` (working tree vs `base_ref` + untracked files).
 pub fn load_diff_baseline(
     repo_root: &Path,
@@ -113,11 +178,41 @@ pub fn load_diff_baseline(
     scanned_files: &[FileSnapshot],
     extra_excludes: &[String],
 ) -> Result<DiffBaseline, AppError> {
+    load_diff_baseline_scoped(repo_root, base_ref, scanned_files, extra_excludes, &[])
+}
+
+/// Load diff baseline restricted to specific repository-relative target files (for `--files` fast mode).
+pub fn load_diff_baseline_for_files(
+    repo_root: &Path,
+    base_ref: &str,
+    target_files: &[FileSnapshot],
+    extra_excludes: &[String],
+) -> Result<DiffBaseline, AppError> {
+    if target_files.is_empty() {
+        return Ok(DiffBaseline {
+            base_ref: base_ref.to_string(),
+            is_git_repo: is_git_repo(repo_root),
+            has_commits: has_commits(repo_root),
+            ..Default::default()
+        });
+    }
+    let pathspecs: Vec<&str> = target_files.iter().map(|f| f.rel_path.as_str()).collect();
+    load_diff_baseline_scoped(repo_root, base_ref, target_files, extra_excludes, &pathspecs)
+}
+
+fn load_diff_baseline_scoped(
+    repo_root: &Path,
+    base_ref: &str,
+    scanned_files: &[FileSnapshot],
+    extra_excludes: &[String],
+    pathspecs: &[&str],
+) -> Result<DiffBaseline, AppError> {
     if !is_git_repo(repo_root) {
         return Err(AppError::Git("target directory is not a git repository".into()));
     }
     let excluder = super::PathExcluder::new(extra_excludes)?;
-    let resolved_sha = resolve_commit_sha(repo_root, base_ref)?;
+    let resolved_sha = resolve_diff_base_sha(repo_root, base_ref)?;
+    let prefix = resolve_git_prefix(repo_root);
     let scanned_map: HashMap<&str, &FileSnapshot> =
         scanned_files.iter().map(|f| (f.rel_path.as_str(), f)).collect();
     let mut baseline = DiffBaseline {
@@ -127,25 +222,35 @@ pub fn load_diff_baseline(
         ..Default::default()
     };
 
-    collect_changed_status(repo_root, &resolved_sha, &scanned_map, &excluder, &mut baseline)?;
-    collect_untracked_files(repo_root, &scanned_map, &mut baseline)?;
-    collect_diff_hunks(repo_root, &resolved_sha, &scanned_map, &mut baseline)?;
-    load_base_snapshots(repo_root, &resolved_sha, &mut baseline);
+    collect_changed_status(
+        repo_root, &resolved_sha, &prefix, pathspecs, &scanned_map, &excluder, &mut baseline,
+    )?;
+    collect_untracked_files(repo_root, pathspecs, &scanned_map, &mut baseline)?;
+    collect_diff_hunks(repo_root, &resolved_sha, &prefix, pathspecs, &scanned_map, &mut baseline)?;
+    load_base_snapshots(repo_root, &resolved_sha, &prefix, &mut baseline);
     Ok(baseline)
 }
 
 fn collect_changed_status(
     repo_root: &Path,
     resolved_sha: &str,
+    prefix: &str,
+    pathspecs: &[&str],
     scanned_map: &HashMap<&str, &FileSnapshot>,
     excluder: &super::PathExcluder,
     baseline: &mut DiffBaseline,
 ) -> Result<(), AppError> {
+    let mut args = vec![
+        "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv",
+        "--name-status", "--no-renames", resolved_sha, "--",
+    ];
+    if !pathspecs.is_empty() {
+        args.extend_from_slice(pathspecs);
+    } else if !prefix.is_empty() {
+        args.push(".");
+    }
     let status_out = Command::new("git")
-        .args([
-            "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv",
-            "--name-status", "--no-renames", resolved_sha, "--",
-        ])
+        .args(&args)
         .current_dir(repo_root)
         .output()
         .map_err(|e| AppError::Git(format!("git diff --name-status failed: {e}")))?;
@@ -159,9 +264,9 @@ fn collect_changed_status(
         let mut parts = line.splitn(2, '\t');
         let status = parts.next().unwrap_or("").trim();
         let Some(raw) = parts.next() else { continue };
-        let rel = normalize_rel_path(raw.trim());
+        let Some(rel) = strip_git_prefix(raw, prefix) else { continue };
         if status.starts_with('D') {
-            if !rel.is_empty() && !excluder.is_excluded(&rel) {
+            if !excluder.is_excluded(&rel) {
                 baseline.deleted_files.insert(rel);
             }
             continue;
@@ -179,11 +284,17 @@ fn collect_changed_status(
 
 fn collect_untracked_files(
     repo_root: &Path,
+    pathspecs: &[&str],
     scanned_map: &HashMap<&str, &FileSnapshot>,
     baseline: &mut DiffBaseline,
 ) -> Result<(), AppError> {
+    let mut args = vec!["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"];
+    if !pathspecs.is_empty() {
+        args.push("--");
+        args.extend_from_slice(pathspecs);
+    }
     let untracked_out = Command::new("git")
-        .args(["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"])
+        .args(&args)
         .current_dir(repo_root)
         .output()
         .map_err(|e| AppError::Git(format!("git ls-files failed: {e}")))?;
@@ -200,41 +311,60 @@ fn collect_untracked_files(
     Ok(())
 }
 
+fn merge_parsed_diff(
+    parsed: ParsedDiff,
+    prefix: &str,
+    scanned_map: &HashMap<&str, &FileSnapshot>,
+    baseline: &mut DiffBaseline,
+) {
+    for (raw_rel, ranges) in parsed.hunks {
+        if let Some(rel) = strip_git_prefix(&raw_rel, prefix) {
+            if scanned_map.contains_key(rel.as_str()) {
+                baseline.changed_hunks.entry(rel).or_default().extend(ranges);
+            }
+        }
+    }
+    for (raw_rel, anchors) in parsed.deletions {
+        if let Some(rel) = strip_git_prefix(&raw_rel, prefix) {
+            if scanned_map.contains_key(rel.as_str()) {
+                baseline.deletion_anchors.entry(rel).or_default().extend(anchors);
+            }
+        }
+    }
+    for (raw_rel, lines) in parsed.deleted_lines {
+        if let Some(rel) = strip_git_prefix(&raw_rel, prefix) {
+            if scanned_map.contains_key(rel.as_str()) || baseline.deleted_files.contains(&rel) {
+                baseline.deleted_lines.entry(rel).or_default().extend(lines);
+            }
+        }
+    }
+}
+
 fn collect_diff_hunks(
     repo_root: &Path,
     resolved_sha: &str,
+    prefix: &str,
+    pathspecs: &[&str],
     scanned_map: &HashMap<&str, &FileSnapshot>,
     baseline: &mut DiffBaseline,
 ) -> Result<(), AppError> {
+    let mut args = vec![
+        "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv",
+        "-U0", "--no-renames", resolved_sha, "--",
+    ];
+    if !pathspecs.is_empty() {
+        args.extend_from_slice(pathspecs);
+    } else if !prefix.is_empty() {
+        args.push(".");
+    }
     let diff_out = Command::new("git")
-        .args([
-            "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv",
-            "-U0", "--no-renames", resolved_sha, "--",
-        ])
+        .args(&args)
         .current_dir(repo_root)
         .output()
         .map_err(|e| AppError::Git(format!("git diff -U0 failed: {e}")))?;
     if diff_out.status.success() {
         let parsed = parse_unified_diff_hunks(&String::from_utf8_lossy(&diff_out.stdout));
-        for (rel, ranges) in parsed.hunks {
-            if scanned_map.contains_key(rel.as_str()) {
-                baseline.changed_hunks.entry(rel).or_default().extend(ranges);
-            }
-        }
-        for (rel, anchors) in parsed.deletions {
-            if scanned_map.contains_key(rel.as_str()) {
-                baseline
-                    .deletion_anchors
-                    .entry(rel)
-                    .or_default()
-                    .extend(anchors);
-            }
-        }
-        for (rel, lines) in parsed.deleted_lines {
-            if scanned_map.contains_key(rel.as_str()) || baseline.deleted_files.contains(&rel) {
-                baseline.deleted_lines.entry(rel).or_default().extend(lines);
-            }
-        }
+        merge_parsed_diff(parsed, prefix, scanned_map, baseline);
     }
     for added in &baseline.added_files {
         if let Some(snap) = scanned_map.get(added.as_str()) {
@@ -244,12 +374,17 @@ fn collect_diff_hunks(
     Ok(())
 }
 
-fn load_base_snapshots(repo_root: &Path, resolved_sha: &str, baseline: &mut DiffBaseline) {
+fn load_base_snapshots(
+    repo_root: &Path,
+    resolved_sha: &str,
+    prefix: &str,
+    baseline: &mut DiffBaseline,
+) {
     for rel in &baseline.changed_files {
         if baseline.added_files.contains(rel) {
             continue;
         }
-        let spec = format!("{resolved_sha}:{rel}");
+        let spec = format!("{resolved_sha}:{prefix}{rel}");
         let Ok(out) = Command::new("git").args(["show", &spec]).current_dir(repo_root).output() else {
             continue;
         };
@@ -357,24 +492,31 @@ pub fn load_git_history(repo_root: &Path, window_days: usize, max_commits: usize
     if !has_commits(repo_root) {
         return GitHistory { is_git_repo: true, has_commits: false, commits: Vec::new() };
     }
+    let prefix = resolve_git_prefix(repo_root);
     let since = format!("{window_days}.days.ago");
     let max_arg = max_commits.to_string();
+    let since_arg = format!("--since={since}");
+    let mut args = vec![
+        "-c", "core.quotePath=false", "log", "--no-merges", "--no-renames", "--numstat",
+        &since_arg, "-n", &max_arg, "--format=__TEA_GUARD_COMMIT__%n%H%n%s",
+    ];
+    if !prefix.is_empty() {
+        args.push("--");
+        args.push(".");
+    }
     let out = Command::new("git")
-        .args([
-            "-c", "core.quotePath=false", "log", "--no-merges", "--no-renames", "--numstat",
-            &format!("--since={since}"), "-n", &max_arg, "--format=__TEA_GUARD_COMMIT__%n%H%n%s",
-        ])
+        .args(&args)
         .current_dir(repo_root)
         .output();
 
     let commits = match out {
-        Ok(o) if o.status.success() => parse_git_log_commits(&String::from_utf8_lossy(&o.stdout)),
+        Ok(o) if o.status.success() => parse_git_log_commits(&String::from_utf8_lossy(&o.stdout), &prefix),
         _ => Vec::new(),
     };
     GitHistory { is_git_repo: true, has_commits: true, commits }
 }
 
-fn parse_git_log_commits(stdout: &str) -> Vec<CommitEntry> {
+fn parse_git_log_commits(stdout: &str, prefix: &str) -> Vec<CommitEntry> {
     let mut commits = Vec::new();
     let mut lines = stdout.lines().peekable();
     while let Some(line) = lines.next() {
@@ -397,7 +539,9 @@ fn parse_git_log_commits(stdout: &str) -> Vec<CommitEntry> {
             let added = cols.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
             let deleted = cols.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
             if let Some(path) = cols.next() {
-                files.push((normalize_rel_path(path.trim()), added, deleted));
+                if let Some(rel) = strip_git_prefix(path, prefix) {
+                    files.push((rel, added, deleted));
+                }
             }
         }
         commits.push(CommitEntry { hash, subject, is_fix, files });
