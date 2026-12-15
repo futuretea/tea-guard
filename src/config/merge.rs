@@ -1,0 +1,394 @@
+use super::schema::governance::{RawBaselineConfig, RawGovernanceConfig};
+use super::schema::openapi::RawOpenApiConfig;
+use super::schema::sql::RawSqlConfig;
+use super::schema::{
+    CLangConfig, CoChangeRule, DocsConfig, ExtendsEntry, GoLangConfig, GraphConfig,
+    LanguagesConfig, LockedConfig, PatternConfig, PluginConfig, PrimitiveRule, PythonLangConfig,
+    RadarConfig, SizeOverride, SourceRootsLangConfig, StructureConfig, SwiftLangConfig,
+    TypeScriptLangConfig,
+};
+use serde::Deserialize;
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawSizeConfig {
+    pub(super) enabled: Option<bool>,
+    pub(super) max_file_lines: Option<usize>,
+    pub(super) max_func_lines: Option<usize>,
+    pub(super) max_cyclomatic: Option<usize>,
+    pub(super) legacy_growth_limit: Option<usize>,
+    pub(super) legacy_func_growth_limit: Option<usize>,
+    pub(super) exclude_tests: Option<bool>,
+    pub(super) exclude: Option<Vec<String>>,
+    pub(super) overrides: Option<Vec<SizeOverride>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawConfig {
+    pub(super) version: Option<u32>,
+    #[serde(default)]
+    pub(super) extends: Vec<ExtendsEntry>,
+    #[serde(default)]
+    pub(super) extends_defaults: Option<bool>,
+    #[serde(default)]
+    pub(super) disable: Vec<String>,
+    #[serde(default)]
+    pub(super) exclude: Vec<String>,
+    #[serde(default)]
+    pub(super) languages: Option<LanguagesConfig>,
+    #[serde(default)]
+    pub(super) plugins: Vec<PluginConfig>,
+    #[serde(default)]
+    pub(super) primitives: Vec<PrimitiveRule>,
+    #[serde(default)]
+    pub(super) graph: GraphConfig,
+    #[serde(default)]
+    pub(super) size: Option<RawSizeConfig>,
+    #[serde(default)]
+    pub(super) pattern: PatternConfig,
+    #[serde(default)]
+    pub(super) structure: Option<StructureConfig>,
+    #[serde(default)]
+    pub(super) docs: Option<DocsConfig>,
+    #[serde(default)]
+    pub(super) co_change: Vec<CoChangeRule>,
+    #[serde(default)]
+    pub(super) openapi: Option<RawOpenApiConfig>,
+    #[serde(default)]
+    pub(super) sql: Option<RawSqlConfig>,
+    #[serde(default)]
+    pub(super) radar: Option<RadarConfig>,
+    #[serde(default)]
+    pub(super) baseline: Option<RawBaselineConfig>,
+    #[serde(default)]
+    pub(super) governance: Option<RawGovernanceConfig>,
+    #[serde(default)]
+    pub(super) locked: LockedConfig,
+}
+
+pub(super) fn merge_raw_configs(parent: RawConfig, child: RawConfig) -> RawConfig {
+    let mut merged = RawConfig {
+        version: child.version.or(parent.version),
+        extends: Vec::new(),
+        extends_defaults: child.extends_defaults.or(parent.extends_defaults),
+        disable: union_strings(parent.disable, child.disable),
+        exclude: union_strings(parent.exclude, child.exclude),
+        languages: merge_languages(parent.languages, child.languages),
+        plugins: merge_by_key(parent.plugins, child.plugins, |p: &PluginConfig| p.id.clone()),
+        primitives: merge_by_key(parent.primitives, child.primitives, |p: &PrimitiveRule| p.name.clone()),
+        graph: merge_graph(parent.graph, child.graph),
+        size: merge_raw_size(parent.size, child.size),
+        pattern: merge_pattern(parent.pattern, child.pattern),
+        structure: merge_structure(parent.structure, child.structure),
+        docs: merge_docs(parent.docs, child.docs),
+        co_change: merge_by_key(parent.co_change, child.co_change, |r: &CoChangeRule| r.id.clone()),
+        openapi: merge_openapi(parent.openapi, child.openapi),
+        sql: merge_raw_sql(parent.sql, child.sql),
+        radar: child.radar.or(parent.radar),
+        baseline: merge_baseline(parent.baseline, child.baseline),
+        governance: merge_governance(parent.governance, child.governance),
+        locked: merge_locked(parent.locked, child.locked),
+    };
+    merged.locked.rules.sort();
+    merged.locked.rules.dedup();
+    merged
+}
+
+fn union_strings(mut a: Vec<String>, b: Vec<String>) -> Vec<String> {
+    let mut seen: HashSet<String> = a.iter().cloned().collect();
+    for s in b {
+        if seen.insert(s.clone()) {
+            a.push(s);
+        }
+    }
+    a
+}
+
+fn dedup_extend<T: PartialEq>(mut a: Vec<T>, b: Vec<T>) -> Vec<T> {
+    for item in b {
+        if !a.contains(&item) {
+            a.push(item);
+        }
+    }
+    a
+}
+
+fn merge_by_key<T, F>(parent: Vec<T>, child: Vec<T>, key_fn: F) -> Vec<T>
+where
+    F: Fn(&T) -> String,
+{
+    let mut out = parent;
+    for item in child {
+        let k = key_fn(&item);
+        if let Some(pos) = out.iter().position(|existing| key_fn(existing) == k) {
+            out[pos] = item;
+        } else {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn merge_source_roots(
+    parent: SourceRootsLangConfig,
+    child: SourceRootsLangConfig,
+) -> SourceRootsLangConfig {
+    SourceRootsLangConfig {
+        source_roots: union_strings(parent.source_roots, child.source_roots),
+    }
+}
+
+fn merge_languages(
+    parent: Option<LanguagesConfig>,
+    child: Option<LanguagesConfig>,
+) -> Option<LanguagesConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(LanguagesConfig {
+            typescript: TypeScriptLangConfig {
+                tsconfig: c.typescript.tsconfig.or(p.typescript.tsconfig),
+            },
+            go: GoLangConfig {
+                go_mod: c.go.go_mod.or(p.go.go_mod),
+            },
+            python: PythonLangConfig {
+                source_roots: union_strings(p.python.source_roots, c.python.source_roots),
+            },
+            java: merge_source_roots(p.java, c.java),
+            kotlin: merge_source_roots(p.kotlin, c.kotlin),
+            scala: merge_source_roots(p.scala, c.scala),
+            swift: SwiftLangConfig {
+                module_roots: union_strings(p.swift.module_roots, c.swift.module_roots),
+            },
+            php: merge_source_roots(p.php, c.php),
+            ruby: merge_source_roots(p.ruby, c.ruby),
+            c: CLangConfig {
+                include_dirs: union_strings(p.c.include_dirs, c.c.include_dirs),
+            },
+            cpp: CLangConfig {
+                include_dirs: union_strings(p.cpp.include_dirs, c.cpp.include_dirs),
+            },
+            lua: merge_source_roots(p.lua, c.lua),
+        }),
+    }
+}
+
+fn merge_graph(mut parent: GraphConfig, child: GraphConfig) -> GraphConfig {
+    parent.no_relative_parent = dedup_extend(parent.no_relative_parent, child.no_relative_parent);
+    parent.layer_stacks = merge_by_key(parent.layer_stacks, child.layer_stacks, |s| s.name.clone());
+    parent.isolate = merge_by_key(parent.isolate, child.isolate, |i| i.name.clone());
+    parent.no_cycles = merge_by_key(parent.no_cycles, child.no_cycles, |c| c.name.clone());
+    parent.forbid_imports = merge_by_key(parent.forbid_imports, child.forbid_imports, |f| f.name.clone());
+    parent
+}
+
+fn merge_pattern(parent: PatternConfig, child: PatternConfig) -> PatternConfig {
+    PatternConfig {
+        presets: union_strings(parent.presets, child.presets),
+        rules: merge_by_key(parent.rules, child.rules, |r| r.id.clone()),
+    }
+}
+
+fn merge_raw_size(
+    parent: Option<RawSizeConfig>,
+    child: Option<RawSizeConfig>,
+) -> Option<RawSizeConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => {
+            let exclude = match (p.exclude, c.exclude) {
+                (None, None) => None,
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (Some(a), Some(b)) => Some(union_strings(a, b)),
+            };
+            let overrides = match (p.overrides, c.overrides) {
+                (None, None) => None,
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (Some(a), Some(b)) => Some(dedup_extend(a, b)),
+            };
+            Some(RawSizeConfig {
+                enabled: c.enabled.or(p.enabled),
+                max_file_lines: c.max_file_lines.or(p.max_file_lines),
+                max_func_lines: c.max_func_lines.or(p.max_func_lines),
+                max_cyclomatic: c.max_cyclomatic.or(p.max_cyclomatic),
+                legacy_growth_limit: c.legacy_growth_limit.or(p.legacy_growth_limit),
+                legacy_func_growth_limit: c.legacy_func_growth_limit.or(p.legacy_func_growth_limit),
+                exclude_tests: c.exclude_tests.or(p.exclude_tests),
+                exclude,
+                overrides,
+            })
+        }
+    }
+}
+
+fn merge_structure(
+    parent: Option<StructureConfig>,
+    child: Option<StructureConfig>,
+) -> Option<StructureConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(StructureConfig {
+            paths: if c.paths.is_empty() { p.paths } else { union_strings(p.paths, c.paths) },
+            exclude: union_strings(p.exclude, c.exclude),
+            forbid_dir_names: union_strings(p.forbid_dir_names, c.forbid_dir_names),
+            forbid_paths: union_strings(p.forbid_paths, c.forbid_paths),
+            max_files_per_dir: c.max_files_per_dir.or(p.max_files_per_dir),
+            max_subdirs_per_dir: c.max_subdirs_per_dir.or(p.max_subdirs_per_dir),
+            max_depth: c.max_depth.or(p.max_depth),
+            overrides: dedup_extend(p.overrides, c.overrides),
+        }),
+    }
+}
+
+fn merge_docs(parent: Option<DocsConfig>, child: Option<DocsConfig>) -> Option<DocsConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(DocsConfig {
+            paths: union_strings(p.paths, c.paths),
+            exclude: union_strings(p.exclude, c.exclude),
+            roots: union_strings(p.roots, c.roots),
+            ignore_patterns: union_strings(p.ignore_patterns, c.ignore_patterns),
+        }),
+    }
+}
+
+fn merge_openapi(
+    parent: Option<RawOpenApiConfig>,
+    child: Option<RawOpenApiConfig>,
+) -> Option<RawOpenApiConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(RawOpenApiConfig {
+            paths: union_strings(p.paths, c.paths),
+            exclude: union_strings(p.exclude, c.exclude),
+            groups: merge_by_key(p.groups, c.groups, |g| g.name.clone()),
+            route_prefixes: union_strings(p.route_prefixes, c.route_prefixes),
+            require_operation_id: c.require_operation_id.or(p.require_operation_id),
+            allowed_tags: if c.allowed_tags.is_empty() { p.allowed_tags } else { c.allowed_tags },
+            require_security: c.require_security.or(p.require_security),
+            forbid_route_overlap: c.forbid_route_overlap.or(p.forbid_route_overlap),
+            require_explicit_response_fields: c
+                .require_explicit_response_fields
+                .or(p.require_explicit_response_fields),
+            require_enum_parameters: union_strings(
+                p.require_enum_parameters,
+                c.require_enum_parameters,
+            ),
+            require_response_envelope: if c.require_response_envelope.is_empty() {
+                p.require_response_envelope
+            } else {
+                c.require_response_envelope
+            },
+            forbid_remote_refs: c.forbid_remote_refs.or(p.forbid_remote_refs),
+            severity: c.severity.or(p.severity),
+        }),
+    }
+}
+
+fn merge_raw_sql(
+    parent: Option<RawSqlConfig>,
+    child: Option<RawSqlConfig>,
+) -> Option<RawSqlConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(RawSqlConfig {
+            preset: c.preset.or(p.preset),
+            dialect: c.dialect.or(p.dialect),
+            paths: union_strings(p.paths, c.paths),
+            exclude: union_strings(p.exclude, c.exclude),
+            forbid_destructive_ddl: c.forbid_destructive_ddl.or(p.forbid_destructive_ddl),
+            forbid_unqualified_dml: c.forbid_unqualified_dml.or(p.forbid_unqualified_dml),
+            require_if_not_exists: c.require_if_not_exists.or(p.require_if_not_exists),
+            require_primary_key: c.require_primary_key.or(p.require_primary_key),
+            require_explicit_nullability: c.require_explicit_nullability.or(p.require_explicit_nullability),
+            require_table_comment: c.require_table_comment.or(p.require_table_comment),
+            require_column_comment: c.require_column_comment.or(p.require_column_comment),
+            required_indexes: dedup_extend(p.required_indexes, c.required_indexes),
+            check_foreign_key_integrity: c.check_foreign_key_integrity.or(p.check_foreign_key_integrity),
+            require_foreign_key_index: c.require_foreign_key_index.or(p.require_foreign_key_index),
+            forbid_cascade_delete: c.forbid_cascade_delete.or(p.forbid_cascade_delete),
+            forbid_redundant_indexes: c.forbid_redundant_indexes.or(p.forbid_redundant_indexes),
+            forbid_fk_cycles: c.forbid_fk_cycles.or(p.forbid_fk_cycles),
+            forbid_check_constraints: c.forbid_check_constraints.or(p.forbid_check_constraints),
+            forbid_composite_foreign_keys: c.forbid_composite_foreign_keys.or(p.forbid_composite_foreign_keys),
+            forbid_foreign_keys_on: union_strings(p.forbid_foreign_keys_on, c.forbid_foreign_keys_on),
+            multi_tenant: c.multi_tenant.or(p.multi_tenant),
+            forbid_modify_existing_migrations: c.forbid_modify_existing_migrations.or(p.forbid_modify_existing_migrations),
+            forbid_duplicate_migration_versions: c.forbid_duplicate_migration_versions.or(p.forbid_duplicate_migration_versions),
+            check_transaction_safety: c.check_transaction_safety.or(p.check_transaction_safety),
+            require_concurrent_index: c.require_concurrent_index.or(p.require_concurrent_index),
+            require_lock_timeout: c.require_lock_timeout.or(p.require_lock_timeout),
+            require_not_valid_constraints: c.require_not_valid_constraints.or(p.require_not_valid_constraints),
+            forbid_table_rewrite_ddl: c.forbid_table_rewrite_ddl.or(p.forbid_table_rewrite_ddl),
+            require_utf8mb4: c.require_utf8mb4.or(p.require_utf8mb4),
+            require_strict_tables: c.require_strict_tables.or(p.require_strict_tables),
+            forbid_float_types: c.forbid_float_types.or(p.forbid_float_types),
+            require_timestamptz: c.require_timestamptz.or(p.require_timestamptz),
+            schema_snapshot: c.schema_snapshot.or(p.schema_snapshot),
+            severity: c.severity.or(p.severity),
+        }),
+    }
+}
+
+fn merge_baseline(
+    parent: Option<RawBaselineConfig>,
+    child: Option<RawBaselineConfig>,
+) -> Option<RawBaselineConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(RawBaselineConfig {
+            path: c.path.or(p.path),
+            fail_on_stale: c.fail_on_stale.or(p.fail_on_stale),
+            require_reason: match (p.require_reason, c.require_reason) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                _ => c.require_reason.or(p.require_reason),
+            },
+            require_owner: match (p.require_owner, c.require_owner) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                _ => c.require_owner.or(p.require_owner),
+            },
+        }),
+    }
+}
+
+fn merge_governance(
+    parent: Option<RawGovernanceConfig>,
+    child: Option<RawGovernanceConfig>,
+) -> Option<RawGovernanceConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(RawGovernanceConfig {
+            on_empty_rule: c.on_empty_rule.or(p.on_empty_rule),
+            fixtures_dir: c.fixtures_dir.or(p.fixtures_dir),
+        }),
+    }
+}
+
+fn merge_locked(parent: LockedConfig, child: LockedConfig) -> LockedConfig {
+    LockedConfig {
+        rules: union_strings(parent.rules, child.rules),
+        forbid_inline_ignore: parent.forbid_inline_ignore || child.forbid_inline_ignore,
+        forbid_baseline: parent.forbid_baseline || child.forbid_baseline,
+        forbid_global_exclude: parent.forbid_global_exclude || child.forbid_global_exclude,
+    }
+}

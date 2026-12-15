@@ -1,4 +1,4 @@
-use super::types::default_true;
+use super::default_true;
 use crate::model::AppError;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path};
@@ -29,15 +29,15 @@ impl Default for BaselineConfig {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RawBaselineConfig {
+pub(crate) struct RawBaselineConfig {
     #[serde(default)]
-    pub(super) path: Option<String>,
-    pub(super) fail_on_stale: Option<bool>,
-    pub(super) require_reason: Option<bool>,
-    pub(super) require_owner: Option<bool>,
+    pub(crate) path: Option<String>,
+    pub(crate) fail_on_stale: Option<bool>,
+    pub(crate) require_reason: Option<bool>,
+    pub(crate) require_owner: Option<bool>,
 }
 
-pub(super) fn resolve_baseline(raw: RawBaselineConfig) -> BaselineConfig {
+pub(crate) fn resolve_baseline(raw: RawBaselineConfig) -> BaselineConfig {
     BaselineConfig {
         path: raw.path,
         fail_on_stale: raw.fail_on_stale.unwrap_or(true),
@@ -48,13 +48,13 @@ pub(super) fn resolve_baseline(raw: RawBaselineConfig) -> BaselineConfig {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RawGovernanceConfig {
-    pub(super) on_empty_rule: Option<EmptyRuleAction>,
+pub(crate) struct RawGovernanceConfig {
+    pub(crate) on_empty_rule: Option<EmptyRuleAction>,
     #[serde(default)]
-    pub(super) fixtures_dir: Option<String>,
+    pub(crate) fixtures_dir: Option<String>,
 }
 
-pub(super) fn resolve_governance(raw: RawGovernanceConfig) -> GovernanceConfig {
+pub(crate) fn resolve_governance(raw: RawGovernanceConfig) -> GovernanceConfig {
     GovernanceConfig {
         on_empty_rule: raw.on_empty_rule.unwrap_or(EmptyRuleAction::Off),
         fixtures_dir: raw.fixtures_dir,

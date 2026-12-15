@@ -1,5 +1,4 @@
-use super::types::{default_error_severity, default_true};
-use super::validate::validate_globs;
+use super::{default_error_severity, default_true, validate_globs};
 use crate::model::{AppError, Severity};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -23,30 +22,30 @@ pub struct OpenApiGroupConfig {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RawOpenApiConfig {
+pub(crate) struct RawOpenApiConfig {
     #[serde(default)]
-    pub(super) paths: Vec<String>,
+    pub(crate) paths: Vec<String>,
     #[serde(default)]
-    pub(super) exclude: Vec<String>,
+    pub(crate) exclude: Vec<String>,
     #[serde(default)]
-    pub(super) groups: Vec<OpenApiGroupConfig>,
+    pub(crate) groups: Vec<OpenApiGroupConfig>,
     #[serde(default)]
-    pub(super) route_prefixes: Vec<String>,
-    pub(super) require_operation_id: Option<bool>,
+    pub(crate) route_prefixes: Vec<String>,
+    pub(crate) require_operation_id: Option<bool>,
     #[serde(default)]
-    pub(super) allowed_tags: Vec<String>,
-    pub(super) require_security: Option<bool>,
-    pub(super) forbid_route_overlap: Option<bool>,
-    pub(super) require_explicit_response_fields: Option<bool>,
+    pub(crate) allowed_tags: Vec<String>,
+    pub(crate) require_security: Option<bool>,
+    pub(crate) forbid_route_overlap: Option<bool>,
+    pub(crate) require_explicit_response_fields: Option<bool>,
     #[serde(default)]
-    pub(super) require_enum_parameters: Vec<String>,
+    pub(crate) require_enum_parameters: Vec<String>,
     #[serde(default)]
-    pub(super) require_response_envelope: Vec<String>,
-    pub(super) forbid_remote_refs: Option<bool>,
-    pub(super) severity: Option<Severity>,
+    pub(crate) require_response_envelope: Vec<String>,
+    pub(crate) forbid_remote_refs: Option<bool>,
+    pub(crate) severity: Option<Severity>,
 }
 
-pub(super) fn resolve_openapi(raw: RawOpenApiConfig) -> Result<OpenApiConfig, AppError> {
+pub(crate) fn resolve_openapi(raw: RawOpenApiConfig) -> Result<OpenApiConfig, AppError> {
     let cfg = OpenApiConfig {
         paths: raw.paths,
         exclude: raw.exclude,
@@ -123,7 +122,7 @@ impl OpenApiConfig {
     }
 }
 
-pub(super) fn validate_openapi(cfg: &OpenApiConfig) -> Result<(), AppError> {
+fn validate_openapi(cfg: &OpenApiConfig) -> Result<(), AppError> {
     validate_globs("openapi.paths", &cfg.paths)?;
     validate_globs("openapi.exclude", &cfg.exclude)?;
     validate_prefixes("openapi.route_prefixes", &cfg.route_prefixes)?;
@@ -158,17 +157,14 @@ pub(super) fn validate_openapi(cfg: &OpenApiConfig) -> Result<(), AppError> {
         }
         validate_globs(&format!("openapi.groups[{i}].paths"), &group.paths)?;
         validate_globs(&format!("openapi.groups[{i}].exclude"), &group.exclude)?;
-        if let Some(ref prefixes) = group.route_prefixes {
+        if let Some(prefixes) = &group.route_prefixes {
             validate_prefixes(&format!("openapi.groups[{i}].route_prefixes"), prefixes)?;
         }
-        if let Some(ref tags) = group.allowed_tags {
+        if let Some(tags) = &group.allowed_tags {
             validate_non_empty_list(&format!("openapi.groups[{i}].allowed_tags"), tags)?;
         }
-        if let Some(ref env) = group.require_response_envelope {
-            validate_non_empty_list(
-                &format!("openapi.groups[{i}].require_response_envelope"),
-                env,
-            )?;
+        if let Some(env) = &group.require_response_envelope {
+            validate_non_empty_list(&format!("openapi.groups[{i}].require_response_envelope"), env)?;
         }
     }
     Ok(())
@@ -188,7 +184,9 @@ fn validate_prefixes(field: &str, prefixes: &[String]) -> Result<(), AppError> {
 fn validate_non_empty_list(field: &str, items: &[String]) -> Result<(), AppError> {
     for (i, item) in items.iter().enumerate() {
         if item.trim().is_empty() {
-            return Err(AppError::Config(format!("`{field}[{i}]` must not be empty")));
+            return Err(AppError::Config(format!(
+                "`{field}[{i}]` must not be empty"
+            )));
         }
     }
     Ok(())

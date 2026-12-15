@@ -1,86 +1,26 @@
 use super::extends::load_config_chain;
-use super::governance::{
-    resolve_baseline, resolve_governance, validate_baseline, validate_extends, validate_governance,
-    validate_locked, BaselineConfig, ExtendsEntry, GovernanceConfig, LockedConfig,
-    RawBaselineConfig, RawGovernanceConfig,
-};
-use super::lock_check::{check_disable_against_locked, expand_locked_primitives};
-use super::openapi::{resolve_openapi, OpenApiConfig, RawOpenApiConfig};
-use super::sql::{resolve_sql, RawSqlConfig, SqlConfig};
-use super::types::{
-    CoChangeRule, CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule, GraphConfig,
-    LanguagesConfig, NoCyclesRule, PatternConfig, PatternRule, PluginConfig, PrimitiveRule,
-    RadarConfig, SizeConfig, SizeOverride, StructureConfig, DEFAULT_PRESETS,
+use super::lock::{check_disable_against_locked, expand_locked_primitives};
+use super::merge::{RawConfig, RawSizeConfig};
+use super::schema::governance::{resolve_baseline, resolve_governance};
+use super::schema::openapi::resolve_openapi;
+use super::schema::sql::resolve_sql;
+use super::schema::{
+    validate_baseline, validate_extends, validate_globs, validate_governance, validate_locked,
+    BaselineConfig, CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule,
+    GovernanceConfig, GraphConfig, LanguagesConfig, LockedConfig, NoCyclesRule, OpenApiConfig,
+    PatternConfig, PatternRule, PrimitiveRule, RadarConfig, SizeConfig, SqlConfig, StructureConfig,
+    DEFAULT_PRESETS,
 };
 use super::validate::{
-    validate_co_change, validate_docs, validate_globs, validate_graph, validate_pattern_rules,
-    validate_plugins, validate_primitives, validate_radar, validate_size, validate_structure,
+    validate_co_change, validate_docs, validate_graph, validate_pattern_rules, validate_plugins,
+    validate_primitives, validate_radar, validate_size, validate_sql, validate_structure,
 };
 use crate::model::AppError;
-use serde::Deserialize;
 use std::collections::{BTreeSet, HashSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 const CONFIG_CANDIDATES: &[&str] = &["tea-guard.yaml", ".tea-guard.yaml"];
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RawSizeConfig {
-    pub(super) enabled: Option<bool>,
-    pub(super) max_file_lines: Option<usize>,
-    pub(super) max_func_lines: Option<usize>,
-    pub(super) max_cyclomatic: Option<usize>,
-    pub(super) legacy_growth_limit: Option<usize>,
-    pub(super) legacy_func_growth_limit: Option<usize>,
-    pub(super) exclude_tests: Option<bool>,
-    pub(super) exclude: Option<Vec<String>>,
-    pub(super) overrides: Option<Vec<SizeOverride>>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RawConfig {
-    pub(super) version: Option<u32>,
-    #[serde(default)]
-    pub(super) extends: Vec<ExtendsEntry>,
-    #[serde(default)]
-    pub(super) extends_defaults: Option<bool>,
-    #[serde(default)]
-    pub(super) disable: Vec<String>,
-    #[serde(default)]
-    pub(super) exclude: Vec<String>,
-    #[serde(default)]
-    pub(super) languages: Option<LanguagesConfig>,
-    #[serde(default)]
-    pub(super) plugins: Vec<PluginConfig>,
-    #[serde(default)]
-    pub(super) primitives: Vec<PrimitiveRule>,
-    #[serde(default)]
-    pub(super) graph: GraphConfig,
-    #[serde(default)]
-    pub(super) size: Option<RawSizeConfig>,
-    #[serde(default)]
-    pub(super) pattern: PatternConfig,
-    #[serde(default)]
-    pub(super) structure: Option<StructureConfig>,
-    #[serde(default)]
-    pub(super) docs: Option<DocsConfig>,
-    #[serde(default)]
-    pub(super) co_change: Vec<CoChangeRule>,
-    #[serde(default)]
-    pub(super) openapi: Option<RawOpenApiConfig>,
-    #[serde(default)]
-    pub(super) sql: Option<RawSqlConfig>,
-    #[serde(default)]
-    pub(super) radar: Option<RadarConfig>,
-    #[serde(default)]
-    pub(super) baseline: Option<RawBaselineConfig>,
-    #[serde(default)]
-    pub(super) governance: Option<RawGovernanceConfig>,
-    #[serde(default)]
-    pub(super) locked: LockedConfig,
-}
 
 fn default_no_cycles_rule() -> NoCyclesRule {
     NoCyclesRule {
@@ -192,7 +132,8 @@ pub(super) fn resolve_raw_config(
     expand_primitives(&primitives, &mut graph, &mut pattern)?;
 
     let openapi = resolve_openapi(raw.openapi.unwrap_or_default())?;
-    let sql = resolve_sql(raw.sql.unwrap_or_default())?;
+    let sql = resolve_sql(raw.sql.unwrap_or_default());
+    validate_sql(&sql)?;
     let baseline = resolve_baseline(raw.baseline.unwrap_or_default());
     let governance = resolve_governance(raw.governance.unwrap_or_default());
     let mut effective = EffectiveConfig {
@@ -288,9 +229,12 @@ pub fn resolve_confined_rel_path(
     let rel_path = Path::new(rel);
     if rel.trim().is_empty()
         || rel_path.is_absolute()
-        || rel_path
-            .components()
-            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        || rel_path.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
     {
         return Err(AppError::Config(format!(
             "{label} must be a repository-relative path without '..': '{rel}'"
@@ -331,37 +275,18 @@ fn merge_size(
 ) -> SizeConfig {
     let mut size = SizeConfig::default();
     if let Some(raw) = raw_size {
-        if let Some(enabled) = raw.enabled {
-            size.enabled = enabled;
-        }
-        if let Some(v) = raw.max_file_lines {
-            size.max_file_lines = v;
-        }
-        if let Some(v) = raw.max_func_lines {
-            size.max_func_lines = v;
-        }
-        if let Some(v) = raw.max_cyclomatic {
-            size.max_cyclomatic = v;
-        }
-        if let Some(v) = raw.legacy_growth_limit {
-            size.legacy_growth_limit = v;
-        }
-        if let Some(v) = raw.legacy_func_growth_limit {
-            size.legacy_func_growth_limit = v;
-        }
-        if let Some(v) = raw.exclude_tests {
-            size.exclude_tests = v;
-        }
-        if let Some(v) = raw.exclude {
-            size.exclude = v;
-        }
-        if let Some(v) = raw.overrides {
-            size.overrides = v;
-        }
+        if let Some(v) = raw.enabled { size.enabled = v; }
+        if let Some(v) = raw.max_file_lines { size.max_file_lines = v; }
+        if let Some(v) = raw.max_func_lines { size.max_func_lines = v; }
+        if let Some(v) = raw.max_cyclomatic { size.max_cyclomatic = v; }
+        if let Some(v) = raw.legacy_growth_limit { size.legacy_growth_limit = v; }
+        if let Some(v) = raw.legacy_func_growth_limit { size.legacy_func_growth_limit = v; }
+        if let Some(v) = raw.exclude_tests { size.exclude_tests = v; }
+        if let Some(v) = raw.exclude { size.exclude = v; }
+        if let Some(v) = raw.overrides { size.overrides = v; }
     } else if !extends_defaults {
         size.enabled = false;
     }
-
     if disabled.contains("size") {
         size.enabled = false;
     }
@@ -370,10 +295,7 @@ fn merge_size(
 
 fn config_display_path(repo_root: &Path, raw: &Path, resolved: &Path) -> String {
     if let Ok(rel) = resolved.strip_prefix(repo_root) {
-        if !rel
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
+        if !rel.components().any(|c| matches!(c, Component::ParentDir)) {
             return crate::model::normalize_rel_path(&rel.to_string_lossy());
         }
     }
@@ -392,11 +314,7 @@ fn expand_primitives(
     graph: &mut GraphConfig,
     pattern: &mut PatternConfig,
 ) -> Result<(), AppError> {
-    let mut existing_forbid: HashSet<String> = graph
-        .forbid_imports
-        .iter()
-        .map(|r| r.name.clone())
-        .collect();
+    let mut existing_forbid: HashSet<String> = graph.forbid_imports.iter().map(|r| r.name.clone()).collect();
     let mut existing_pattern: HashSet<String> = pattern
         .rules
         .iter()
@@ -409,12 +327,9 @@ fn expand_primitives(
                 excluded.push(ex.clone());
             }
         }
-        let default_hint = format!(
-            "Use the '{}' primitive at '{}' instead of bypassing it directly.",
-            prim.name, prim.entry
-        );
-        let hint = prim.hint.clone().unwrap_or(default_hint);
-
+        let hint = prim.hint.clone().unwrap_or_else(|| {
+            format!("Use the '{}' primitive at '{}' instead of bypassing it directly.", prim.name, prim.entry)
+        });
         if !prim.forbid_imports.is_empty() {
             if !existing_forbid.insert(prim.name.clone()) {
                 return Err(AppError::Config(format!(
@@ -435,7 +350,6 @@ fn expand_primitives(
                 hint: Some(hint.clone()),
             });
         }
-
         if prim.forbid_pattern.is_some() || prim.forbid_query.is_some() {
             let norm_id = prim.name.strip_prefix("pattern/").unwrap_or(&prim.name).to_string();
             if !existing_pattern.insert(norm_id) {
@@ -445,37 +359,25 @@ fn expand_primitives(
                 )));
             }
             let message = prim.message.clone().unwrap_or_else(|| {
-                format!(
-                    "Direct raw usage is forbidden by primitive '{}'; route calls through '{}'.",
-                    prim.name, prim.entry
-                )
+                format!("Direct raw usage is forbidden by primitive '{}'; route calls through '{}'.", prim.name, prim.entry)
             });
-            pattern.rules.push(build_primitive_pattern_rule(prim, excluded, message, hint));
+            pattern.rules.push(PatternRule {
+                id: prim.name.clone(),
+                paths: prim.scope.clone(),
+                exclude: excluded,
+                regex: prim.forbid_pattern.clone(),
+                mask_comments_and_strings: false,
+                multiline: false,
+                query: prim.forbid_query.clone(),
+                language: prim.language.clone(),
+                severity: prim.severity,
+                message,
+                why: prim.why.clone(),
+                hint: Some(hint),
+            });
         }
     }
     Ok(())
-}
-
-fn build_primitive_pattern_rule(
-    prim: &PrimitiveRule,
-    exclude: Vec<String>,
-    message: String,
-    hint: String,
-) -> PatternRule {
-    PatternRule {
-        id: prim.name.clone(),
-        paths: prim.scope.clone(),
-        exclude,
-        regex: prim.forbid_pattern.clone(),
-        mask_comments_and_strings: false,
-        multiline: false,
-        query: prim.forbid_query.clone(),
-        language: prim.language.clone(),
-        severity: prim.severity,
-        message,
-        why: prim.why.clone(),
-        hint: Some(hint),
-    }
 }
 
 fn merge_no_cycles(
@@ -504,7 +406,6 @@ fn merge_presets(
             )));
         }
     }
-
     let mut merged = Vec::new();
     let mut seen = HashSet::new();
     if extends_defaults {
@@ -519,7 +420,6 @@ fn merge_presets(
             merged.push(preset.clone());
         }
     }
-
     merged.retain(|p| !disabled.contains(p) && !disabled.contains(&format!("pattern/{p}")));
     Ok(merged)
 }
