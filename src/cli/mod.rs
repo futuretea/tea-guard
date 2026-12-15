@@ -9,6 +9,14 @@ pub enum OutputFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ReportFormat {
+    Human,
+    Agent,
+    Json,
+    Html,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CheckOutputFormat {
     Human,
     Agent,
@@ -97,8 +105,16 @@ pub struct CheckArgs {
 #[derive(Debug, Args)]
 pub struct ReportArgs {
     /// Output format
-    #[arg(long, value_enum, default_value_t = OutputFormat::Human)]
-    pub format: OutputFormat,
+    #[arg(long, value_enum, default_value_t = ReportFormat::Human)]
+    pub format: ReportFormat,
+
+    /// Write the rendered report to a file instead of stdout
+    #[arg(short = 'o', long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
+    /// Open the generated HTML report in the default browser (requires `--format html`)
+    #[arg(long)]
+    pub open: bool,
 
     /// Limit report metrics to path(s) or glob(s) while keeping full-repository graph context (repeatable)
     #[arg(long = "scope", value_name = "PATH|GLOB")]

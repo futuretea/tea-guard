@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>tea-guard // Thermal Architecture Scan</title>
+<style>
+__TEA_GUARD_THERMAL_CSS__
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <div class="brand-name">tea-guard</div>
+      <span class="brand-sep">/</span>
+      <div class="brand-scope" id="repoTitle"></div>
+    </div>
+    <div class="nav-controls">
+      <div class="seg" role="group" aria-label="Layout mode">
+        <button class="seg-btn" data-layout="layers" id="btnLayers">Layers</button>
+        <button class="seg-btn" data-layout="topo" id="btnTopo">Auto-DAG</button>
+        <button class="seg-btn" data-layout="treemap" id="btnTreemap">Treemap</button>
+      </div>
+      <div class="seg" role="tablist" aria-label="View mode">
+        <button class="seg-btn" data-mode="clinical" role="tab" aria-selected="true">Clinical</button>
+        <button class="seg-btn" data-mode="activity" role="tab" aria-selected="false">Activity</button>
+      </div>
+      <button class="icon-btn" id="allFilesToggle" aria-pressed="false">All Files</button>
+      <button class="icon-btn" id="focusToggle" aria-pressed="false">Issues Only</button>
+      <button class="icon-btn" id="themeToggle" aria-label="Toggle color theme">Light</button>
+    </div>
+  </header>
+
+  <section class="verdict-strip" id="verdictStrip" aria-label="Repository verdict">
+    <div class="verdict-main" id="verdictMain"></div>
+    <div class="verdict-stats" id="verdictStats"></div>
+  </section>
+
+  <main class="workspace">
+    <section class="canvas-col">
+      <div class="canvas-meta">
+        <div class="scale-legend" id="scaleLegend"></div>
+        <div class="canvas-hint">Click any cell to inspect dependencies, / to search, Esc to reset</div>
+      </div>
+      <div class="thermal-frame" id="thermalFrame">
+        <svg class="thermal-svg" id="thermalSvg" role="img" aria-label="Layered thermal architecture map"></svg>
+      </div>
+    </section>
+    <aside class="inspector" id="inspector" aria-label="Diagnostic inspector"></aside>
+  </main>
+
+  <div class="tooltip" id="tooltip" role="tooltip"></div>
+  <script type="application/json" id="thermal-data">__TEA_GUARD_THERMAL_JSON__</script>
+  <script>
+__TEA_GUARD_THERMAL_JS__
+  </script>
+</body>
+</html>

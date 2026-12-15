@@ -143,7 +143,7 @@ size:
 |------|------|
 | `tea-guard check [--diff <rev\|base...> \| --all] [--scope <path\|glob>] [--files <path>...] [--write-baseline \| --prune-baseline] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | 执行规则门禁。在有提交历史的 Git 仓库中默认按 `--diff HEAD` 增量运行（支持合并基线 `--diff <base>...` / `<base>...HEAD`）；无提交历史时自动回退为 `--all` 并提示。`--scope` 保留全仓依赖图上下文并按目标路径/glob 过滤输出；`--files` 跳过全仓扫描仅跑文件局部引擎（`size`、`pattern`、`docs`），适合 Hook 快检；`--prune-baseline` 仅裁剪已修复/重复基线条目，绝不刷入新违规。 |
 | `tea-guard test [--fixtures <dir>] [--rule <rule_id>] [--scan-repo] [--sample-limit <n>] [--format human\|agent\|json]` | 纯静态内存运行 `pass/` 与 `fail/` 规则自测样例集，验证自定义规则与基线行为是否真实生效（永不执行外部插件）。支持 `--rule` 定向跑单规则样例，以及 `--scan-repo` 统计目标规则在当前仓库的存量违规总数与样例。 |
-| `tea-guard report [--scope <path\|glob>] [--format human\|agent\|json] [--exclude-tests] [--verbose]` | 只读熵体检雷达（高频大文件热点、目录连续 `fix` 熔断、净增排行、目录拓扑与命名混用、目录级扇入扇出与环簇、源码注释 TODO/FIXME/HACK/XXX 聚合、基线收敛统计、僵尸规则、零入度孤岛模块、失效 `ignore`、冗余放宽 `override`、豁免统计与解析盲区）。永不执行外部插件。 |
+| `tea-guard report [--scope <path\|glob>] [--format human\|agent\|json\|html] [-o <path>] [--open] [--exclude-tests] [--verbose]` | 只读熵体检雷达（高频大文件热点、目录连续 `fix` 熔断、净增排行、目录拓扑与命名混用、目录级扇入扇出与环簇、源码注释 TODO/FIXME/HACK/XXX 聚合、基线收敛统计、僵尸规则、零入度孤岛模块、失效 `ignore`、冗余放宽 `override`、豁免统计与解析盲区）。`--format html` 生成零外链单文件分层热成像体检页（可配 `--open` 一键在浏览器打开或 `-o <path>` 保存）。永不执行外部插件。 |
 | `tea-guard trust` | 为当前仓库配置的外部插件计算 SHA-256 指纹并写入仓库外的用户信任账本（`0600` 原子写 JSON）。 |
 | `tea-guard init [--force] [--minimal]` | 自动探测仓库（语言、测试、文档、TSX 视图、SQL 迁移与方言、OpenAPI 3.x 规范）生成开箱通过的 `tea-guard.yaml`（加 `--minimal` 生成静态样板）。文件已存在且未加 `--force` 时以退出码 `2` 拒绝覆盖。 |
 

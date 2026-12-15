@@ -1,13 +1,14 @@
 use super::baseline;
+use super::report_html;
 use super::scope::ScopeFilter;
-use crate::cli::ReportArgs;
+use crate::cli::{ReportArgs, ReportFormat};
 use crate::config::{self, EffectiveConfig};
 use crate::engine::{co_change, docs, graph, openapi, pattern, radar, size, sql, structure};
 use crate::fs::{self, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
     ignore_matches_diag, is_test_path, normalize_rel_path, AppError, BaselineSummary, CommentLine,
-    IgnoreDirective, ImportEdge, Language, RadarInput, RuleMatchCount, SourceFileMeta,
+    Diagnostic, IgnoreDirective, ImportEdge, Language, RadarInput, RuleMatchCount, SourceFileMeta,
     StaleIgnoreEntry, UnresolvedImport,
 };
 use crate::output;
@@ -36,6 +37,11 @@ pub(super) fn cmd_report(
     explicit_config: Option<&Path>,
     args: &ReportArgs,
 ) -> Result<(String, i32), AppError> {
+    if args.open && args.format != ReportFormat::Html {
+        return Err(AppError::Config(
+            "`--open` is only supported with `--format html`".to_string(),
+        ));
+    }
     let scope = ScopeFilter::compile(&args.scope)?;
     let cfg = config::load_config(repo_root, explicit_config)?;
     let files = fs::scan_repo(repo_root, &cfg.exclude)?;
@@ -46,6 +52,63 @@ pub(super) fn cmd_report(
         .map(|p| (p.rel_path.as_str(), p))
         .collect();
 
+    let input = build_radar_input(
+        repo_root,
+        &cfg,
+        &files,
+        &parsed_files,
+        &parsed_map,
+        scope.as_ref(),
+        args,
+    )?;
+    let raw_static_diags = if !input.ignores.is_empty() || args.format == ReportFormat::Html {
+        collect_static_report_diagnostics(
+            repo_root,
+            &cfg,
+            &files,
+            &parsed_map,
+            &input.import_edges,
+        )
+    } else {
+        Vec::new()
+    };
+    let mut input = input;
+    input.stale_ignores = collect_stale_ignores(&cfg, &raw_static_diags, &input.ignores);
+
+    // Report mode is strictly read-only: never invokes engine::plugin and always exits 0 when config is valid
+    let report = radar::run_radar(&cfg.radar, &cfg.graph, &input);
+    let rendered = if args.format == ReportFormat::Html {
+        let (active_diags, _) =
+            super::filter_disabled_and_suppressed(&cfg, raw_static_diags, &input.ignores, None);
+        let thermal = report_html::build_thermal_report(&report_html::ThermalBuildCtx {
+            repo_root,
+            cfg: &cfg,
+            files: &files,
+            parsed_map: &parsed_map,
+            input: &input,
+            report: &report,
+            diagnostics: &active_diags,
+            scope: scope.as_ref(),
+            exclude_tests: args.exclude_tests,
+        });
+        output::render_radar_html(&thermal)
+    } else {
+        output::render_radar(&report, args.format, args.verbose)
+    };
+    let final_out =
+        report_html::deliver_report_output(repo_root, rendered, args.output.as_deref(), args.open)?;
+    Ok((final_out, 0))
+}
+
+fn build_radar_input(
+    repo_root: &Path,
+    cfg: &EffectiveConfig,
+    files: &[crate::model::FileSnapshot],
+    parsed_files: &[ParsedFile],
+    parsed_map: &HashMap<&str, &ParsedFile>,
+    scope: Option<&ScopeFilter>,
+    args: &ReportArgs,
+) -> Result<RadarInput, AppError> {
     let file_paths: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
     let file_lines: BTreeMap<String, usize> = files
         .iter()
@@ -57,21 +120,17 @@ pub(super) fn cmd_report(
         .filter(|pf| !args.exclude_tests || !is_test_path(&pf.rel_path))
         .map(|pf| (pf.rel_path.clone(), pf.comments.clone()))
         .collect();
-
-    let (scope_files, scope_dirs) = build_scope_masks(scope.as_ref(), &file_paths);
+    let (scope_files, scope_dirs) = build_scope_masks(scope, &file_paths);
     let mut extra_warnings = Vec::new();
-    let baseline_summary = load_report_baseline_summary(repo_root, &cfg, scope.as_ref(), &mut extra_warnings)?;
-
-    let rule_matches = collect_all_rule_matches(&cfg, &file_paths);
-    let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(&files, &parsed_map);
+    let baseline_summary =
+        load_report_baseline_summary(repo_root, cfg, scope, &mut extra_warnings)?;
+    let rule_matches = collect_all_rule_matches(cfg, &file_paths);
+    let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(files, parsed_map);
     let (unresolved, all_edges, source_files, go_main_files, entrypoint_files) =
-        collect_parsed_radar_data(&files, &parsed_files);
-    let rust_mod_targets = lang::rust::collect_declared_mod_files(&files, &parsed_files);
-    let stale_ignores =
-        collect_stale_ignores(repo_root, &cfg, &files, &parsed_map, &all_edges, &ignores);
-    let mut stale_overrides = size::collect_stale_overrides(&cfg.size, &files, &parsed_map);
-    stale_overrides.extend(structure::collect_stale_overrides(&cfg.structure, &files));
-
+        collect_parsed_radar_data(files, parsed_files);
+    let rust_mod_targets = lang::rust::collect_declared_mod_files(files, parsed_files);
+    let mut stale_overrides = size::collect_stale_overrides(&cfg.size, files, parsed_map);
+    stale_overrides.extend(structure::collect_stale_overrides(&cfg.structure, files));
     let excluder = fs::PathExcluder::new(&cfg.exclude)?;
     let mut git_history =
         git::load_git_history(repo_root, cfg.radar.window_days, cfg.radar.max_commits);
@@ -80,8 +139,7 @@ pub(super) fn cmd_report(
             !excluder.is_excluded(path) && (!args.exclude_tests || !is_test_path(path))
         });
     }
-
-    let input = RadarInput {
+    Ok(RadarInput {
         file_lines,
         rule_matches,
         ignores,
@@ -92,21 +150,16 @@ pub(super) fn cmd_report(
         rust_mod_targets,
         go_main_files,
         entrypoint_files,
-        stale_ignores,
+        stale_ignores: Vec::new(),
         stale_overrides,
         file_comments,
-        scope_patterns: scope.as_ref().map(|s| s.raw_patterns().to_vec()).unwrap_or_default(),
+        scope_patterns: scope.map(|s| s.raw_patterns().to_vec()).unwrap_or_default(),
         scope_files,
         scope_dirs,
         extra_bucket_names: cfg.structure.forbid_dir_names.clone(),
         baseline_summary,
         extra_warnings,
-    };
-
-    // Report mode is strictly read-only: never invokes engine::plugin and always exits 0 when config is valid
-    let report = radar::run_radar(&cfg.radar, &cfg.graph, &input);
-    let rendered = output::render_radar(&report, args.format, args.verbose);
-    Ok((rendered, 0))
+    })
 }
 
 fn build_scope_masks(
@@ -247,17 +300,13 @@ fn is_active_non_report_ignore(cfg: &EffectiveConfig, rule_id: &str) -> bool {
     rule_id == "*" && (!cfg.plugins.is_empty() || !cfg.co_change.is_empty())
 }
 
-fn collect_stale_ignores(
+fn collect_static_report_diagnostics(
     repo_root: &Path,
     cfg: &EffectiveConfig,
     files: &[crate::model::FileSnapshot],
     parsed_map: &HashMap<&str, &ParsedFile>,
     all_edges: &[ImportEdge],
-    ignores: &[IgnoreDirective],
-) -> Vec<StaleIgnoreEntry> {
-    if ignores.is_empty() {
-        return Vec::new();
-    }
+) -> Vec<Diagnostic> {
     let mut raw_diags = Vec::new();
     if let Ok(d) = graph::run_graph(&cfg.graph, all_edges, None) {
         raw_diags.extend(d);
@@ -282,6 +331,17 @@ fn collect_stale_ignores(
         raw_diags.extend(d);
     }
     raw_diags.extend(super::check_primitive_entries(cfg, files));
+    raw_diags
+}
+
+fn collect_stale_ignores(
+    cfg: &EffectiveConfig,
+    raw_diags: &[Diagnostic],
+    ignores: &[IgnoreDirective],
+) -> Vec<StaleIgnoreEntry> {
+    if ignores.is_empty() {
+        return Vec::new();
+    }
 
     let mut stale = Vec::new();
     for ig in ignores {

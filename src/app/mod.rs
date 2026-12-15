@@ -3,6 +3,7 @@ mod files_mode;
 mod init;
 mod init_detect;
 mod report;
+mod report_html;
 mod rule_health;
 mod scope;
 mod self_test;

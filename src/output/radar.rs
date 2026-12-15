@@ -1,14 +1,14 @@
-use crate::cli::OutputFormat;
+use crate::cli::ReportFormat;
 use crate::model::RadarReport;
 use std::fmt::Write;
 
-pub fn render_radar(report: &RadarReport, format: OutputFormat, verbose: bool) -> String {
+pub fn render_radar(report: &RadarReport, format: ReportFormat, verbose: bool) -> String {
     match format {
-        OutputFormat::Json => {
+        ReportFormat::Json => {
             serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".to_string())
         }
-        OutputFormat::Agent => render_radar_agent(report, verbose),
-        OutputFormat::Human => render_radar_human(report, verbose),
+        ReportFormat::Agent => render_radar_agent(report, verbose),
+        ReportFormat::Human | ReportFormat::Html => render_radar_human(report, verbose),
     }
 }
 

@@ -215,3 +215,59 @@ impl RadarInput {
             .is_none_or(|set| set.contains(dir))
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThermalSizeLimits {
+    pub max_file_lines: usize,
+    pub warn_file_lines: Option<usize>,
+    pub max_func_lines: usize,
+    pub warn_func_lines: Option<usize>,
+    pub max_cyclomatic: usize,
+    pub warn_cyclomatic: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThermalLayer {
+    pub id: String,
+    pub name: String,
+    pub rank: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThermalFinding {
+    pub rule: String,
+    pub tag: String,
+    pub msg: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThermalFile {
+    pub path: String,
+    pub dir: String,
+    pub layer_index: Option<usize>,
+    pub is_source: bool,
+    pub is_test: bool,
+    pub loc: usize,
+    pub max_func_lines: usize,
+    pub max_cc: usize,
+    pub touches: usize,
+    pub bare_todos: usize,
+    pub ignores: usize,
+    pub is_orphan: bool,
+    pub errors: Vec<ThermalFinding>,
+    pub warns: Vec<ThermalFinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThermalReport {
+    pub repo_name: String,
+    pub scope: Vec<String>,
+    pub git_available: bool,
+    pub warnings: Vec<String>,
+    pub size_limits: ThermalSizeLimits,
+    pub layers: Vec<ThermalLayer>,
+    pub files: Vec<ThermalFile>,
+    pub dir_edges: BTreeMap<String, Vec<String>>,
+    pub dir_cycles: Vec<Vec<String>>,
+}

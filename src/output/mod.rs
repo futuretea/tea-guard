@@ -1,7 +1,9 @@
 mod ci;
 mod radar;
+mod thermal;
 
 pub use radar::render_radar;
+pub use thermal::render_radar_html;
 
 use crate::cli::CheckOutputFormat;
 use crate::model::{CheckReport, Severity, UnresolvedImport};

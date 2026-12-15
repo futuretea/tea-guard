@@ -118,3 +118,7 @@ pattern:
       message: "Core language parsers and built-in engines must not invoke external processes."
       why: "Preserves single-binary, zero-runtime offline execution."
       hint: "Keep pure static analysis here; only src/fs/git.rs and src/engine/plugin/ may spawn subprocesses."
+
+radar:
+  orphan_exclude:
+    - "src/output/thermal*.js"

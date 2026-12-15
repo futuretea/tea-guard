@@ -175,6 +175,46 @@ type CompiledLayer<'a> = (
     Option<Vec<(&'a str, Option<GlobMatcher>)>>,
 );
 
+/// Compiled matcher for classifying files into a `LayerStack` using the same
+/// `scope`, `exclude`, and bottom-up precedence rules as `check_layer_stacks`.
+pub struct LayerStackMatcher {
+    scope: Option<GlobMatcher>,
+    exclude: GlobSet,
+    layers: Vec<GlobSet>,
+}
+
+impl LayerStackMatcher {
+    pub fn compile(stack: &LayerStack) -> Result<Self, AppError> {
+        let scope = stack.scope.as_deref().map(compile_glob).transpose()?;
+        let exclude = compile_glob_set(&stack.exclude)?;
+        let layers = stack
+            .layers
+            .iter()
+            .map(|def| compile_glob_set(&def.paths))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            scope,
+            exclude,
+            layers,
+        })
+    }
+
+    pub fn layer_count(&self) -> usize {
+        self.layers.len()
+    }
+
+    /// Return the 0-based bottom-up layer index for `norm_path`.
+    pub fn match_file(&self, norm_path: &str) -> Option<usize> {
+        if self.scope.as_ref().is_some_and(|s| !s.is_match(norm_path)) {
+            return None;
+        }
+        if self.exclude.is_match(norm_path) {
+            return None;
+        }
+        self.layers.iter().position(|g| g.is_match(norm_path))
+    }
+}
+
 fn compile_layers(stack: &LayerStack) -> Result<Vec<CompiledLayer<'_>>, AppError> {
     let names: BTreeSet<&str> = stack.layers.iter().map(|l| l.name.as_str()).collect();
     stack
