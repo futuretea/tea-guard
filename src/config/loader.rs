@@ -1,12 +1,13 @@
 use super::extends::load_config_chain;
 use super::lock::{check_disable_against_locked, expand_locked_primitives};
 use super::merge::{RawConfig, RawSizeConfig};
+use super::schema::class::resolve_class;
 use super::schema::governance::{resolve_baseline, resolve_governance};
 use super::schema::openapi::resolve_openapi;
 use super::schema::sql::resolve_sql;
 use super::schema::{
     is_known_preset, validate_baseline, validate_extends, validate_globs, validate_governance,
-    validate_locked, BaselineConfig, CycleGranularity, DocsConfig, EffectiveConfig,
+    validate_locked, BaselineConfig, ClassConfig, CycleGranularity, DocsConfig, EffectiveConfig,
     ForbidImportRule, GovernanceConfig, GraphConfig, LanguagesConfig, LockedConfig, NoCyclesRule,
     OpenApiConfig, PatternConfig, PatternRule, PrimitiveRule, RadarConfig, SizeConfig, SqlConfig,
     StructureConfig, DEFAULT_PRESETS, OPT_IN_PRESETS,
@@ -57,6 +58,7 @@ pub fn default_config() -> EffectiveConfig {
         co_change: Vec::new(),
         openapi: OpenApiConfig::default(),
         sql: SqlConfig::default(),
+        class: ClassConfig::default(),
         radar: RadarConfig::default(),
         baseline: BaselineConfig::default(),
         governance: GovernanceConfig::default(),
@@ -134,6 +136,7 @@ pub(super) fn resolve_raw_config(
     let openapi = resolve_openapi(raw.openapi.unwrap_or_default())?;
     let sql = resolve_sql(raw.sql.unwrap_or_default());
     validate_sql(&sql)?;
+    let class = resolve_class(raw.class.unwrap_or_default())?;
     let baseline = resolve_baseline(raw.baseline.unwrap_or_default());
     let governance = resolve_governance(raw.governance.unwrap_or_default());
     let mut effective = EffectiveConfig {
@@ -154,6 +157,7 @@ pub(super) fn resolve_raw_config(
         co_change: raw.co_change,
         openapi,
         sql,
+        class,
         radar: raw.radar.unwrap_or_default(),
         baseline,
         governance,

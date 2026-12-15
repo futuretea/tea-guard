@@ -27,6 +27,7 @@ graph:
           can_import: ["model", "src/config/**", "lang"]
         - name: engine
           paths:
+            - "src/engine/class/**"
             - "src/engine/co_change.rs"
             - "src/engine/docs.rs"
             - "src/engine/graph/**"
@@ -48,6 +49,7 @@ graph:
   forbid_imports:
     - name: engine-mod-isolated
       from:
+        - "src/engine/class/**"
         - "src/engine/co_change.rs"
         - "src/engine/docs.rs"
         - "src/engine/graph/**"
@@ -105,6 +107,7 @@ pattern:
     - id: no-command-in-core
       paths:
         - "src/lang/**"
+        - "src/engine/class/**"
         - "src/engine/co_change.rs"
         - "src/engine/docs.rs"
         - "src/engine/graph/**"

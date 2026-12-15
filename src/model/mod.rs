@@ -135,6 +135,7 @@ pub enum EngineKind {
     #[serde(rename = "openapi")]
     OpenApi,
     Sql,
+    Class,
     Plugin,
     Radar,
     Meta,
@@ -151,6 +152,7 @@ impl fmt::Display for EngineKind {
             EngineKind::CoChange => write!(f, "co-change"),
             EngineKind::OpenApi => write!(f, "openapi"),
             EngineKind::Sql => write!(f, "sql"),
+            EngineKind::Class => write!(f, "class"),
             EngineKind::Plugin => write!(f, "plugin"),
             EngineKind::Radar => write!(f, "radar"),
             EngineKind::Meta => write!(f, "meta"),
@@ -415,6 +417,13 @@ pub struct RuleMatchCount {
     pub engine: EngineKind,
     pub glob: String,
     pub matched_files: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassArtifact {
+    pub rel_path: String,
+    pub bytes: Vec<u8>,
+    pub modified_ms: Option<u128>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

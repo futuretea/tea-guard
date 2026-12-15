@@ -1,6 +1,11 @@
+mod decls;
 pub mod java;
 pub mod kotlin;
 pub mod scala;
+#[cfg(test)]
+mod tests;
+
+use decls::index_jvm_declarations;
 
 use crate::config::SourceRootsLangConfig;
 use crate::lang::syntax::parent_dir;
@@ -25,8 +30,10 @@ pub(crate) struct JvmResolverConfig {
     source_roots: Vec<String>,
     /// Directories containing at least one JVM source file.
     package_dirs: HashSet<String>,
-    /// Declared `package.Type` -> repository-relative file (supports multi-type Kotlin/Scala files).
+    /// Declared `package.Type` -> repository-relative file (supports multi-type JVM files).
     symbol_to_file: BTreeMap<String, String>,
+    /// `package -> simple_type_name -> declaring files` for unambiguous same-package resolution.
+    same_package_types: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 
 impl JvmResolverConfig {
@@ -39,6 +46,8 @@ impl JvmResolverConfig {
         let mut package_dirs = HashSet::new();
         let mut roots = HashSet::new();
         let mut symbol_to_file = BTreeMap::new();
+        let mut same_package_types: BTreeMap<String, BTreeMap<String, Vec<String>>> =
+            BTreeMap::new();
         let has_explicit = !java_cfg.source_roots.is_empty()
             || !kotlin_cfg.source_roots.is_empty()
             || !scala_cfg.source_roots.is_empty();
@@ -61,9 +70,13 @@ impl JvmResolverConfig {
                     }
                 }
             }
-            if matches!(lang, Language::Kotlin | Language::Scala) {
-                index_jvm_declarations(&norm, pkg.as_deref(), &f.content, &mut symbol_to_file);
-            }
+            index_jvm_declarations(
+                &norm,
+                pkg.as_deref(),
+                &f.content,
+                &mut symbol_to_file,
+                &mut same_package_types,
+            );
         }
 
         for r in java_cfg
@@ -86,7 +99,23 @@ impl JvmResolverConfig {
             source_roots,
             package_dirs,
             symbol_to_file,
+            same_package_types,
         }
+    }
+
+    /// Resolve a simple type name declared in the same JVM package only when unambiguous.
+    pub fn resolve_same_package_type(
+        &self,
+        pkg: &str,
+        simple_name: &str,
+        from_file: &str,
+    ) -> Option<String> {
+        let files = self.same_package_types.get(pkg)?.get(simple_name)?;
+        if files.len() != 1 {
+            return None;
+        }
+        let target = &files[0];
+        (target != from_file).then(|| target.clone())
     }
 
     fn ordered_roots<'a>(&'a self, from_file: &str) -> Vec<&'a str> {
@@ -266,7 +295,46 @@ fn infer_root_from_package(dir: &str, pkg: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn scan_jvm_package(content: &str) -> Option<String> {
+/// Extract a high-confidence package-qualified type prefix from an expression chain
+/// (e.g. `java.sql.DriverManager.getConnection` -> `java.sql.DriverManager`).
+pub(crate) fn extract_fqn_type_prefix(chain: &str) -> Option<String> {
+    let segs: Vec<&str> = chain.split('.').collect();
+    if segs.len() < 2 {
+        return None;
+    }
+    let first = segs[0];
+    if matches!(first, "this" | "super") {
+        return None;
+    }
+    let valid_ident = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    };
+    let class_idx = segs
+        .iter()
+        .position(|s| s.starts_with(|c: char| c.is_ascii_uppercase()))?;
+    if class_idx == 0 {
+        return None;
+    }
+    if !segs[..class_idx]
+        .iter()
+        .all(|s| valid_ident(s) && s.starts_with(|c: char| c.is_ascii_lowercase()))
+    {
+        return None;
+    }
+    let class_seg = segs[class_idx];
+    if !valid_ident(class_seg) || is_screaming_snake_constant(class_seg) {
+        return None;
+    }
+    Some(segs[..=class_idx].join("."))
+}
+
+fn is_screaming_snake_constant(seg: &str) -> bool {
+    seg.contains('_') && !seg.chars().any(|c| c.is_ascii_lowercase())
+}
+
+pub(crate) fn scan_jvm_package(content: &str) -> Option<String> {
     let mut in_block_comment = false;
     for line in content.lines() {
         let mut s = line.trim();
@@ -321,241 +389,4 @@ fn scan_jvm_package(content: &str) -> Option<String> {
         }
     }
     None
-}
-
-const JVM_DECL_MODIFIERS: &[&str] = &[
-    "public",
-    "private",
-    "protected",
-    "internal",
-    "open",
-    "final",
-    "abstract",
-    "sealed",
-    "data",
-    "value",
-    "inline",
-    "case",
-    "implicit",
-    "lazy",
-    "override",
-    "expect",
-    "actual",
-    "suspend",
-    "tailrec",
-    "operator",
-    "infix",
-];
-
-fn index_jvm_declarations(
-    rel_path: &str,
-    pkg: Option<&str>,
-    content: &str,
-    out: &mut BTreeMap<String, String>,
-) {
-    for raw_line in content.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('*') {
-            continue;
-        }
-        if let Some(name) = parse_jvm_decl_name(trimmed) {
-            let fqn = match pkg {
-                Some(p) => format!("{p}.{name}"),
-                None => name,
-            };
-            out.entry(fqn).or_insert_with(|| rel_path.to_string());
-        }
-    }
-}
-
-fn parse_jvm_decl_name(trimmed: &str) -> Option<String> {
-    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    for (idx, &tok) in tokens.iter().enumerate() {
-        if matches!(tok, "class" | "interface" | "object" | "trait" | "enum" | "fun" | "def") {
-            let mut next = idx + 1;
-            if tok == "enum" && tokens.get(next) == Some(&"class") {
-                next += 1;
-            }
-            let raw = tokens.get(next)?;
-            let name: String = raw
-                .trim_start_matches('<')
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            return (!name.is_empty()).then_some(name);
-        }
-        if !JVM_DECL_MODIFIERS.contains(&tok) {
-            return None;
-        }
-    }
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::LanguagesConfig;
-    use crate::fs::scan_repo;
-    use crate::lang::{parse_all, ResolverContext};
-
-    fn parse_fixture(entries: &[(&str, &str)]) -> Vec<crate::lang::ParsedFile> {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        for (rel, content) in entries {
-            let p = root.join(rel);
-            if let Some(parent) = p.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::write(p, content).unwrap();
-        }
-        let files = scan_repo(root, &[]).unwrap();
-        let ctx = ResolverContext::build(root, &files, &LanguagesConfig::default()).unwrap();
-        parse_all(&files, &ctx)
-    }
-
-    #[test]
-    fn jvm_wildcards_emit_external_edges_without_misclassifying_same_package() {
-        let parsed = parse_fixture(&[
-            (
-                "src/main/java/com/acme/svc/Service.java",
-                concat!(
-                    "package com.acme.svc;\n",
-                    "import com.acme.svc.*;\n",
-                    "import jakarta.persistence.*;\n",
-                    "import static org.mockito.Mockito.*;\n",
-                    "public class Service {}\n",
-                ),
-            ),
-            (
-                "src/main/kotlin/com/acme/svc/KtService.kt",
-                concat!(
-                    "package com.acme.svc\n",
-                    "import com.acme.svc.*\n",
-                    "import jakarta.persistence.*\n",
-                    "class KtService\n",
-                ),
-            ),
-            (
-                "src/main/scala/com/acme/svc/ScService.scala",
-                concat!(
-                    "package com.acme.svc\n",
-                    "import com.acme.svc._\n",
-                    "import jakarta.persistence._\n",
-                    "class ScService\n",
-                ),
-            ),
-        ]);
-
-        for suffix in ["Service.java", "KtService.kt", "ScService.scala"] {
-            let pf = parsed.iter().find(|p| p.rel_path.ends_with(suffix)).unwrap();
-            assert!(
-                pf.imports
-                    .iter()
-                    .any(|e| e.target == ImportTarget::External("jakarta.persistence".into())),
-                "{suffix} missing external wildcard edge: {:?}",
-                pf.imports
-            );
-            assert!(
-                !pf.imports
-                    .iter()
-                    .any(|e| e.target == ImportTarget::External("com.acme.svc".into())),
-                "{suffix} misclassified same-package wildcard as External: {:?}",
-                pf.imports
-            );
-            assert!(
-                pf.unresolved_imports.len() >= 2,
-                "{suffix} should still record unresolved wildcards: {:?}",
-                pf.unresolved_imports
-            );
-        }
-
-        let java = parsed.iter().find(|p| p.rel_path.ends_with("Service.java")).unwrap();
-        assert!(java
-            .imports
-            .iter()
-            .any(|e| e.target == ImportTarget::External("org.mockito.Mockito".into())));
-    }
-
-    #[test]
-    fn jvm_inline_fqn_annotations_and_types_extracted_without_nested_type_false_positives() {
-        let parsed = parse_fixture(&[
-            (
-                "src/main/java/com/acme/web/Controller.java",
-                concat!(
-                    "package com.acme.web;\n",
-                    "@jakarta.persistence.Entity\n",
-                    "public class Controller {\n",
-                    "  jakarta.persistence.EntityManager em;\n",
-                    "  java.util.List<jakarta.persistence.Table> tables;\n",
-                    "  Map.Entry<String, String> entry;\n",
-                    "  public String run() { return this.em.toString(); }\n",
-                    "}\n",
-                ),
-            ),
-            (
-                "src/main/kotlin/com/acme/web/KtController.kt",
-                concat!(
-                    "package com.acme.web\n",
-                    "@jakarta.persistence.Entity\n",
-                    "class KtController(val em: jakarta.persistence.EntityManager) {\n",
-                    "  val entry: Map.Entry<String, String>? = null\n",
-                    "}\n",
-                ),
-            ),
-            (
-                "src/main/scala/com/acme/web/ScController.scala",
-                concat!(
-                    "package com.acme.web\n",
-                    "@jakarta.persistence.Entity\n",
-                    "class ScController(em: jakarta.persistence.EntityManager)\n",
-                ),
-            ),
-        ]);
-
-        assert_external_fqns(
-            &parsed,
-            "Controller.java",
-            &[
-                "jakarta.persistence.Entity",
-                "jakarta.persistence.EntityManager",
-                "jakarta.persistence.Table",
-            ],
-            &["Map.Entry", "em"],
-        );
-        assert_external_fqns(
-            &parsed,
-            "KtController.kt",
-            &["jakarta.persistence.Entity", "jakarta.persistence.EntityManager"],
-            &["Map.Entry"],
-        );
-        assert_external_fqns(
-            &parsed,
-            "ScController.scala",
-            &["jakarta.persistence.Entity", "jakarta.persistence.EntityManager"],
-            &[],
-        );
-    }
-
-    fn assert_external_fqns(
-        parsed: &[crate::lang::ParsedFile],
-        suffix: &str,
-        expected: &[&str],
-        forbidden_substrings: &[&str],
-    ) {
-        let pf = parsed.iter().find(|p| p.rel_path.ends_with(suffix)).unwrap();
-        for exp in expected {
-            assert!(
-                pf.imports.iter().any(|e| e.target == ImportTarget::External((*exp).into())),
-                "{suffix} missing inline FQN {exp}: {:?}",
-                pf.imports
-            );
-        }
-        for bad in forbidden_substrings {
-            assert!(
-                !pf.imports.iter().any(|e| matches!(&e.target, ImportTarget::External(n) if n.contains(bad))),
-                "{suffix} emitted false positive FQN containing {bad}: {:?}",
-                pf.imports
-            );
-        }
-    }
 }

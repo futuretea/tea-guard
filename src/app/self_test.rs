@@ -1,7 +1,7 @@
 use crate::cli::{OutputFormat, TestArgs};
 use crate::config::{self, resolve_confined_rel_path, EffectiveConfig};
-use crate::engine::{co_change, docs, graph, openapi, pattern, size, sql, structure};
-use crate::fs;
+use crate::engine::{class, co_change, docs, graph, openapi, pattern, size, sql, structure};
+use crate::fs::{self, classfiles};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
     normalize_rel_path, sort_diagnostics, AppError, Diagnostic, ImportEdge, Severity,
@@ -411,6 +411,23 @@ fn run_static_check_on_tree(
     raw_diags.extend(co_change::run_co_change(&cfg.co_change, &files, None)?);
     raw_diags.extend(openapi::run_openapi(&cfg.openapi, &files)?);
     raw_diags.extend(sql::run_sql(&cfg.sql, &files, None, config_file)?);
+    if cfg.class.is_active() {
+        let artifacts = classfiles::scan_class_files(
+            tree_root,
+            &cfg.class.classes_dirs,
+            cfg.class.exclude_tests,
+        )?;
+        let mtimes = classfiles::collect_jvm_source_mtimes(tree_root, &files);
+        let class_ctx = class::ClassRunContext {
+            files: &files,
+            class_artifacts: &artifacts,
+            source_mtimes: &mtimes,
+            baseline: None,
+            config_file,
+            strict_bytecode: cfg.class.require_bytecode,
+        };
+        raw_diags.extend(class::run_class(&cfg.class, &class_ctx)?.diagnostics);
+    }
     raw_diags.extend(super::check_primitive_entries(cfg, &files));
     raw_diags.extend(super::rule_health::collect_empty_rule_diagnostics(cfg, &file_paths));
 

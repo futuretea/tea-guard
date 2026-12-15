@@ -1,8 +1,9 @@
+use super::schema::class::RawClassConfig;
 use super::schema::governance::{RawBaselineConfig, RawGovernanceConfig};
 use super::schema::openapi::RawOpenApiConfig;
 use super::schema::sql::RawSqlConfig;
 use super::schema::{
-    CLangConfig, CoChangeRule, DocsConfig, ExtendsEntry, GoLangConfig, GraphConfig,
+    CLangConfig, ClassArchRule, CoChangeRule, DocsConfig, ExtendsEntry, GoLangConfig, GraphConfig,
     LanguagesConfig, LockedConfig, PatternConfig, PluginConfig, PrimitiveRule, PythonLangConfig,
     RadarConfig, SizeOverride, SourceRootsLangConfig, StructureConfig, SwiftLangConfig,
     TypeScriptLangConfig,
@@ -62,6 +63,8 @@ pub(super) struct RawConfig {
     #[serde(default)]
     pub(super) sql: Option<RawSqlConfig>,
     #[serde(default)]
+    pub(super) class: Option<RawClassConfig>,
+    #[serde(default)]
     pub(super) radar: Option<RadarConfig>,
     #[serde(default)]
     pub(super) baseline: Option<RawBaselineConfig>,
@@ -89,6 +92,7 @@ pub(super) fn merge_raw_configs(parent: RawConfig, child: RawConfig) -> RawConfi
         co_change: merge_by_key(parent.co_change, child.co_change, |r: &CoChangeRule| r.id.clone()),
         openapi: merge_openapi(parent.openapi, child.openapi),
         sql: merge_raw_sql(parent.sql, child.sql),
+        class: merge_raw_class(parent.class, child.class),
         radar: child.radar.or(parent.radar),
         baseline: merge_baseline(parent.baseline, child.baseline),
         governance: merge_governance(parent.governance, child.governance),
@@ -348,6 +352,29 @@ fn merge_raw_sql(
             require_timestamptz: c.require_timestamptz.or(p.require_timestamptz),
             schema_snapshot: c.schema_snapshot.or(p.schema_snapshot),
             severity: c.severity.or(p.severity),
+        }),
+    }
+}
+
+fn merge_raw_class(
+    parent: Option<RawClassConfig>,
+    child: Option<RawClassConfig>,
+) -> Option<RawClassConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(RawClassConfig {
+            classes_dirs: union_strings(p.classes_dirs, c.classes_dirs),
+            require_bytecode: c.require_bytecode.or(p.require_bytecode),
+            packages: union_strings(p.packages, c.packages),
+            exclude_packages: union_strings(p.exclude_packages, c.exclude_packages),
+            exclude_tests: c.exclude_tests.or(p.exclude_tests),
+            severity: c.severity.or(p.severity),
+            forbid_reflection: c.forbid_reflection.or(p.forbid_reflection),
+            forbid_field_injection: c.forbid_field_injection.or(p.forbid_field_injection),
+            forbid_package_cycles: c.forbid_package_cycles.or(p.forbid_package_cycles),
+            rules: merge_by_key(p.rules, c.rules, |r: &ClassArchRule| r.id.clone()),
         }),
     }
 }

@@ -344,3 +344,81 @@ pub(super) fn check_docs_and_meta_lock(
     }
     Ok(())
 }
+
+pub(super) fn check_class_lock(
+    ancestor: &EffectiveConfig,
+    merged: &EffectiveConfig,
+    locked: &LockedConfig,
+) -> Result<(), AppError> {
+    if !section_is_locked(locked, "class") {
+        return Ok(());
+    }
+    let p = &ancestor.class;
+    let m = &merged.class;
+    if m.severity > p.severity {
+        return Err(AppError::Config(
+            "cannot downgrade `class.severity` when class rules are locked".into(),
+        ));
+    }
+    if p.classes_dirs.is_empty() && !m.classes_dirs.is_empty() {
+        return Err(AppError::Config(
+            "cannot override auto-discovered `class.classes_dirs` when class rules are locked".into(),
+        ));
+    }
+    check_retained_items(&p.classes_dirs, &m.classes_dirs, "`class.classes_dirs` entry")?;
+    check_no_extra_items(&p.classes_dirs, &m.classes_dirs, "`class.classes_dirs` entry")?;
+    if p.packages.is_empty() && !m.packages.is_empty() {
+        return Err(AppError::Config(
+            "cannot restrict `class.packages` when class rules are locked".into(),
+        ));
+    }
+    check_retained_items(&p.packages, &m.packages, "`class.packages` pattern")?;
+    check_no_extra_items(
+        &p.exclude_packages,
+        &m.exclude_packages,
+        "`class.exclude_packages` pattern",
+    )?;
+    if !p.exclude_tests && m.exclude_tests {
+        return Err(AppError::Config(
+            "cannot set `class.exclude_tests: true` when class rules are locked".into(),
+        ));
+    }
+    if p.require_bytecode && !m.require_bytecode {
+        return Err(AppError::Config(
+            "cannot disable `class.require_bytecode` when class rules are locked".into(),
+        ));
+    }
+    let guards: &[(&str, bool, bool)] = &[
+        ("class/forbid-reflection", p.forbid_reflection, m.forbid_reflection),
+        ("class/forbid-field-injection", p.forbid_field_injection, m.forbid_field_injection),
+        ("class/forbid-package-cycles", p.forbid_package_cycles, m.forbid_package_cycles),
+    ];
+    check_class_locked_rules(p, m, guards, locked)
+}
+
+fn check_class_locked_rules(
+    p: &crate::config::schema::ClassConfig,
+    m: &crate::config::schema::ClassConfig,
+    guards: &[(&str, bool, bool)],
+    locked: &LockedConfig,
+) -> Result<(), AppError> {
+    for &(rule_id, p_on, m_on) in guards {
+        if p_on && !m_on && is_rule_locked(locked, rule_id) {
+            return Err(AppError::Config(format!(
+                "cannot disable locked class rule '{rule_id}'"
+            )));
+        }
+    }
+    for pr in &p.rules {
+        let rule_id = format!("class/{}", pr.id);
+        if is_rule_locked(locked, &rule_id)
+            && m.rules.iter().find(|r| r.id == pr.id) != Some(pr)
+        {
+            return Err(AppError::Config(format!(
+                "cannot modify or remove locked `class.rules` entry '{}'",
+                pr.id
+            )));
+        }
+    }
+    Ok(())
+}

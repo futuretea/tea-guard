@@ -1,4 +1,7 @@
-use super::{emit_inline_fqn, make_jvm_edge, resolve_wildcard_target, JvmResolverConfig};
+use super::{
+    emit_inline_fqn, extract_fqn_type_prefix, make_jvm_edge, resolve_wildcard_target,
+    scan_jvm_package, JvmResolverConfig,
+};
 use crate::lang::syntax::{
     count_cyclomatic, extract_comments, find_child_by_kind, has_direct_token, node_text,
     parent_dir, parse_tree, ParsedFile,
@@ -103,49 +106,234 @@ pub fn has_main_method(root: Node<'_>, src: &str) -> bool {
     false
 }
 
+struct JavaFileContext {
+    package_name: Option<String>,
+    imported_simple_names: HashSet<String>,
+    declared_types: HashSet<String>,
+    shadowed_idents: HashSet<String>,
+}
+
+fn collect_java_file_context(root: Node<'_>, src: &str) -> JavaFileContext {
+    let mut ctx = JavaFileContext {
+        package_name: scan_jvm_package(src),
+        imported_simple_names: HashSet::new(),
+        declared_types: HashSet::new(),
+        shadowed_idents: HashSet::new(),
+    };
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        collect_context_node(node, src, &mut ctx);
+        for idx in (0..node.child_count()).rev() {
+            if let Some(child) = node.child(idx) {
+                stack.push(child);
+            }
+        }
+    }
+    ctx
+}
+
+fn collect_context_node(node: Node<'_>, src: &str, ctx: &mut JavaFileContext) {
+    match node.kind() {
+        "import_declaration" => record_import_simple_name(node, src, ctx),
+        "class_declaration"
+        | "interface_declaration"
+        | "enum_declaration"
+        | "record_declaration"
+        | "annotation_type_declaration" => {
+            if let Some(n) = node.child_by_field_name("name") {
+                ctx.declared_types.insert(node_text(n, src).trim().to_string());
+            }
+        }
+        "type_parameter" => {
+            if let Some(n) = find_child_by_kind(node, "type_identifier") {
+                ctx.declared_types.insert(node_text(n, src).trim().to_string());
+            }
+        }
+        "variable_declarator"
+        | "formal_parameter"
+        | "spread_parameter"
+        | "catch_formal_parameter"
+        | "enhanced_for_statement"
+        | "inferred_parameters" => record_shadowed_ident(node, src, ctx),
+        _ => {}
+    }
+}
+
+fn record_import_simple_name(node: Node<'_>, src: &str, ctx: &mut JavaFileContext) {
+    if has_direct_token(node, "static") || find_child_by_kind(node, "asterisk").is_some() {
+        return;
+    }
+    let Some(name_node) =
+        find_child_by_kind(node, "scoped_identifier").or_else(|| find_child_by_kind(node, "identifier"))
+    else {
+        return;
+    };
+    let name: String = node_text(name_node, src)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if let Some(simple) = name.rsplit('.').next() {
+        ctx.imported_simple_names.insert(simple.to_string());
+    }
+}
+
+fn record_shadowed_ident(node: Node<'_>, src: &str, ctx: &mut JavaFileContext) {
+    if node.kind() == "inferred_parameters" {
+        for idx in 0..node.named_child_count() {
+            if let Some(ch) = node.named_child(idx) {
+                if ch.kind() == "identifier" {
+                    ctx.shadowed_idents.insert(node_text(ch, src).trim().to_string());
+                }
+            }
+        }
+        return;
+    }
+    if let Some(n) = node.child_by_field_name("name") {
+        ctx.shadowed_idents.insert(node_text(n, src).trim().to_string());
+        return;
+    }
+    if node.kind() == "spread_parameter" {
+        if let Some(n) = find_child_by_kind(node, "variable_declarator")
+            .and_then(|d| d.child_by_field_name("name"))
+        {
+            ctx.shadowed_idents.insert(node_text(n, src).trim().to_string());
+        }
+    }
+}
+
+fn flatten_field_access_chain(node: Node<'_>, src: &str) -> Option<String> {
+    match node.kind() {
+        "identifier" | "scoped_identifier" => {
+            let text: String = node_text(node, src)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            (!text.is_empty()).then_some(text)
+        }
+        "field_access" => {
+            let obj = node.child_by_field_name("object")?;
+            let field = node.child_by_field_name("field")?;
+            let prefix = flatten_field_access_chain(obj, src)?;
+            let suffix = node_text(field, src).trim();
+            (!suffix.is_empty()).then(|| format!("{prefix}.{suffix}"))
+        }
+        _ => None,
+    }
+}
+
+fn try_emit_expr_receiver(receiver: Node<'_>, s: &mut ImportScanState<'_>) {
+    let line = receiver.start_position().row + 1;
+    if receiver.kind() == "identifier" {
+        let name = node_text(receiver, s.src).trim();
+        if name.starts_with(|c: char| c.is_ascii_uppercase())
+            && !s.file_ctx.shadowed_idents.contains(name)
+        {
+            try_emit_same_package_ref(
+                name,
+                line,
+                s.from,
+                s.file_ctx,
+                s.jvm,
+                &mut s.edges,
+                &mut s.seen_same_pkg,
+            );
+        }
+        return;
+    }
+    let Some(chain) = flatten_field_access_chain(receiver, s.src) else {
+        return;
+    };
+    let root_ident = chain.split('.').next().unwrap_or("");
+    if s.file_ctx.shadowed_idents.contains(root_ident) {
+        return;
+    }
+    if root_ident.starts_with(|c: char| c.is_ascii_uppercase()) {
+        try_emit_same_package_ref(
+            root_ident,
+            line,
+            s.from,
+            s.file_ctx,
+            s.jvm,
+            &mut s.edges,
+            &mut s.seen_same_pkg,
+        );
+        return;
+    }
+    if let Some(fqn) = extract_fqn_type_prefix(&chain) {
+        emit_inline_fqn(&fqn, line, s.from, s.jvm, s.scanned, &mut s.edges, &mut s.seen_fqn);
+    }
+}
+
+fn try_emit_same_package_ref(
+    simple_name: &str,
+    line: usize,
+    from: &str,
+    file_ctx: &JavaFileContext,
+    jvm: &JvmResolverConfig,
+    edges: &mut Vec<ImportEdge>,
+    seen_same_pkg: &mut HashSet<(usize, String)>,
+) {
+    let Some(ref pkg) = file_ctx.package_name else {
+        return;
+    };
+    if file_ctx.imported_simple_names.contains(simple_name)
+        || file_ctx.declared_types.contains(simple_name)
+    {
+        return;
+    }
+    let Some(target) = jvm.resolve_same_package_type(pkg, simple_name, from) else {
+        return;
+    };
+    if !seen_same_pkg.insert((line, target.clone())) {
+        return;
+    }
+    edges.push(make_jvm_edge(
+        from,
+        ImportTarget::InternalFile(target),
+        format!("{pkg}.{simple_name}"),
+        line,
+        vec![simple_name.to_string()],
+    ));
+}
+
+struct ImportScanState<'a> {
+    src: &'a str,
+    from: &'a str,
+    own_dir: &'a str,
+    file_ctx: &'a JavaFileContext,
+    jvm: &'a JvmResolverConfig,
+    scanned: &'a HashSet<String>,
+    edges: Vec<ImportEdge>,
+    unresolved: Vec<UnresolvedImport>,
+    seen_fqn: HashSet<(usize, String)>,
+    seen_same_pkg: HashSet<(usize, String)>,
+}
+
 fn extract_imports(
     root: Node<'_>,
     file: &FileSnapshot,
     jvm: &JvmResolverConfig,
     scanned: &HashSet<String>,
 ) -> (Vec<ImportEdge>, Vec<UnresolvedImport>) {
-    let src = &file.content;
     let from = normalize_rel_path(&file.rel_path);
     let own_dir = parent_dir(&from).to_string();
-    let mut edges = Vec::new();
-    let mut unresolved = Vec::new();
-    let mut seen_fqn = HashSet::new();
+    let file_ctx = collect_java_file_context(root, &file.content);
+    let mut state = ImportScanState {
+        src: &file.content,
+        from: &from,
+        own_dir: &own_dir,
+        file_ctx: &file_ctx,
+        jvm,
+        scanned,
+        edges: Vec::new(),
+        unresolved: Vec::new(),
+        seen_fqn: HashSet::new(),
+        seen_same_pkg: HashSet::new(),
+    };
     let mut stack = vec![root];
-
     while let Some(node) = stack.pop() {
-        match node.kind() {
-            "import_declaration" => {
-                handle_import_decl(node, src, &from, &own_dir, jvm, scanned, &mut edges, &mut unresolved);
-                continue;
-            }
-            "marker_annotation" | "annotation" => {
-                if let Some(name_node) = node.child_by_field_name("name") {
-                    if name_node.kind() == "scoped_identifier" {
-                        let fqn: String = node_text(name_node, src)
-                            .chars()
-                            .filter(|c| !c.is_whitespace())
-                            .collect();
-                        let line = name_node.start_position().row + 1;
-                        emit_inline_fqn(&fqn, line, &from, jvm, scanned, &mut edges, &mut seen_fqn);
-                    }
-                }
-            }
-            "scoped_type_identifier"
-                if node.parent().is_none_or(|p| p.kind() != "scoped_type_identifier") =>
-            {
-                let fqn: String = node_text(node, src)
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect();
-                let line = node.start_position().row + 1;
-                emit_inline_fqn(&fqn, line, &from, jvm, scanned, &mut edges, &mut seen_fqn);
-            }
-            _ => {}
+        if visit_java_import_node(node, &mut state) {
+            continue;
         }
         for idx in (0..node.child_count()).rev() {
             if let Some(child) = node.child(idx) {
@@ -153,7 +341,93 @@ fn extract_imports(
             }
         }
     }
-    (edges, unresolved)
+    (state.edges, state.unresolved)
+}
+
+/// Returns `true` when subtree traversal should skip children (already handled).
+fn visit_java_import_node(node: Node<'_>, s: &mut ImportScanState<'_>) -> bool {
+    match node.kind() {
+        "import_declaration" => {
+            handle_import_decl(
+                node,
+                s.src,
+                s.from,
+                s.own_dir,
+                s.jvm,
+                s.scanned,
+                &mut s.edges,
+                &mut s.unresolved,
+            );
+            return true;
+        }
+        "marker_annotation" | "annotation" => visit_annotation_node(node, s),
+        "scoped_type_identifier"
+            if node.parent().is_none_or(|p| p.kind() != "scoped_type_identifier") =>
+        {
+            let fqn: String = node_text(node, s.src)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let line = node.start_position().row + 1;
+            emit_inline_fqn(&fqn, line, s.from, s.jvm, s.scanned, &mut s.edges, &mut s.seen_fqn);
+        }
+        "type_identifier"
+            if node
+                .parent()
+                .is_none_or(|p| !matches!(p.kind(), "scoped_type_identifier" | "type_parameter")) =>
+        {
+            let simple = node_text(node, s.src).trim();
+            let line = node.start_position().row + 1;
+            try_emit_same_package_ref(
+                simple,
+                line,
+                s.from,
+                s.file_ctx,
+                s.jvm,
+                &mut s.edges,
+                &mut s.seen_same_pkg,
+            );
+        }
+        "method_invocation" => {
+            if let Some(obj) = node.child_by_field_name("object") {
+                try_emit_expr_receiver(obj, s);
+            }
+        }
+        "field_access"
+            if node
+                .parent()
+                .is_none_or(|p| !matches!(p.kind(), "field_access" | "method_invocation")) =>
+        {
+            try_emit_expr_receiver(node, s);
+        }
+        _ => {}
+    }
+    false
+}
+
+fn visit_annotation_node(node: Node<'_>, s: &mut ImportScanState<'_>) {
+    let Some(name_node) = node.child_by_field_name("name") else {
+        return;
+    };
+    let line = name_node.start_position().row + 1;
+    if name_node.kind() == "scoped_identifier" {
+        let fqn: String = node_text(name_node, s.src)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        emit_inline_fqn(&fqn, line, s.from, s.jvm, s.scanned, &mut s.edges, &mut s.seen_fqn);
+    } else if name_node.kind() == "identifier" {
+        let simple = node_text(name_node, s.src).trim();
+        try_emit_same_package_ref(
+            simple,
+            line,
+            s.from,
+            s.file_ctx,
+            s.jvm,
+            &mut s.edges,
+            &mut s.seen_same_pkg,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

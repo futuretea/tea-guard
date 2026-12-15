@@ -25,6 +25,7 @@ ignore = "0.4"
 jsonc-parser = { version = "0.34", features = ["serde"] }
 rayon = "1"
 regex = "1"
+ristretto_classfile = "0.31"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "3"
 serde_json = "1"

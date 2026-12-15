@@ -3,8 +3,8 @@ use super::report_html;
 use super::scope::ScopeFilter;
 use crate::cli::{ReportArgs, ReportFormat};
 use crate::config::{self, EffectiveConfig};
-use crate::engine::{co_change, docs, graph, openapi, pattern, radar, size, sql, structure};
-use crate::fs::{self, git};
+use crate::engine::{class, co_change, docs, graph, openapi, pattern, radar, size, sql, structure};
+use crate::fs::{self, classfiles, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
     ignore_matches_diag, is_test_path, normalize_rel_path, AppError, BaselineSummary, CommentLine,
@@ -28,6 +28,7 @@ pub(super) fn collect_all_rule_matches(
     rule_matches.extend(co_change::collect_rule_matches(&cfg.co_change, file_paths));
     rule_matches.extend(openapi::collect_rule_matches(&cfg.openapi, file_paths));
     rule_matches.extend(sql::collect_rule_matches(&cfg.sql, file_paths));
+    rule_matches.extend(class::collect_rule_matches(&cfg.class, file_paths));
     rule_matches.extend(super::collect_primitive_entry_matches(cfg, file_paths));
     rule_matches
 }
@@ -68,7 +69,7 @@ pub(super) fn cmd_report(
             &files,
             &parsed_map,
             &input.import_edges,
-        )
+        )?
     } else {
         Vec::new()
     };
@@ -306,7 +307,7 @@ fn collect_static_report_diagnostics(
     files: &[crate::model::FileSnapshot],
     parsed_map: &HashMap<&str, &ParsedFile>,
     all_edges: &[ImportEdge],
-) -> Vec<Diagnostic> {
+) -> Result<Vec<Diagnostic>, AppError> {
     let mut raw_diags = Vec::new();
     if let Ok(d) = graph::run_graph(&cfg.graph, all_edges, None) {
         raw_diags.extend(d);
@@ -330,8 +331,27 @@ fn collect_static_report_diagnostics(
     if let Ok(d) = sql::run_sql(&cfg.sql, files, None, config_file) {
         raw_diags.extend(d);
     }
+    if cfg.class.is_active() {
+        let artifacts = classfiles::scan_class_files(
+            repo_root,
+            &cfg.class.classes_dirs,
+            cfg.class.exclude_tests,
+        )?;
+        let mtimes = classfiles::collect_jvm_source_mtimes(repo_root, files);
+        let ctx = class::ClassRunContext {
+            files,
+            class_artifacts: &artifacts,
+            source_mtimes: &mtimes,
+            baseline: None,
+            config_file,
+            strict_bytecode: false,
+        };
+        if let Ok(out) = class::run_class(&cfg.class, &ctx) {
+            raw_diags.extend(out.diagnostics);
+        }
+    }
     raw_diags.extend(super::check_primitive_entries(cfg, files));
-    raw_diags
+    Ok(raw_diags)
 }
 
 fn collect_stale_ignores(

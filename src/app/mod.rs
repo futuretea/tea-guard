@@ -9,14 +9,14 @@ mod scope;
 mod self_test;
 
 use crate::cli::{CheckArgs, Cli, Commands};
-use crate::config::{self, EffectiveConfig};
-use crate::engine::{co_change, docs, graph, openapi, pattern, plugin, size, sql, structure};
-use crate::fs::{self, git};
+use crate::config::{self, EffectiveConfig, EmptyRuleAction};
+use crate::engine::{class, co_change, docs, graph, openapi, pattern, plugin, size, sql, structure};
+use crate::fs::{self, classfiles, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
-    assign_fingerprints, ignore_matches_diag, sort_diagnostics, AppError, CheckReport, Diagnostic,
-    DiffBaseline, EngineKind, IgnoreDirective, ImportEdge, RuleMatchCount, Severity,
-    UnresolvedImport,
+    assign_fingerprints, ignore_matches_diag, sort_diagnostics, AppError, CheckReport,
+    ClassArtifact, Diagnostic, DiffBaseline, EngineKind, IgnoreDirective, ImportEdge,
+    RuleMatchCount, Severity, UnresolvedImport,
 };
 use globset::GlobBuilder;
 use crate::output;
@@ -151,6 +151,64 @@ pub(super) fn filter_disabled_and_suppressed(
     (kept, suppressed_count)
 }
 
+fn is_ci_env() -> bool {
+    std::env::var("CI").is_ok_and(|v| {
+        let low = v.trim().to_ascii_lowercase();
+        low == "true" || low == "1"
+    })
+}
+
+struct CheckEnginesOutput {
+    raw_diags: Vec<Diagnostic>,
+    ignores: Vec<IgnoreDirective>,
+    warnings: Vec<String>,
+}
+
+fn run_contract_engines(
+    repo_root: &Path,
+    cfg: &EffectiveConfig,
+    files: &[crate::model::FileSnapshot],
+    baseline: Option<&DiffBaseline>,
+    class_ctx: &class::ClassRunContext<'_>,
+    config_file: &str,
+) -> Result<(Vec<Diagnostic>, Vec<String>), AppError> {
+    let (structure_res, (docs_res, (co_change_res, (openapi_res, (sql_res, class_res))))) =
+        rayon::join(
+            || structure::run_structure(repo_root, &cfg.structure, files),
+            || {
+                rayon::join(
+                    || docs::run_docs(repo_root, &cfg.docs, files),
+                    || {
+                        rayon::join(
+                            || co_change::run_co_change(&cfg.co_change, files, baseline),
+                            || {
+                                rayon::join(
+                                    || openapi::run_openapi(&cfg.openapi, files),
+                                    || {
+                                        rayon::join(
+                                            || sql::run_sql(&cfg.sql, files, baseline, config_file),
+                                            || class::run_class(&cfg.class, class_ctx),
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            },
+        );
+    let mut diags = Vec::new();
+    diags.extend(structure_res?);
+    diags.extend(docs_res?);
+    diags.extend(co_change_res?);
+    diags.extend(openapi_res?);
+    diags.extend(sql_res?);
+    let class_out = class_res?;
+    diags.extend(class_out.diagnostics);
+    Ok((diags, class_out.warnings))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_check_engines(
     repo_root: &Path,
     cfg: &EffectiveConfig,
@@ -159,10 +217,21 @@ fn run_check_engines(
     all_edges: &[ImportEdge],
     baseline: Option<&DiffBaseline>,
     plugin_ctx: &plugin::PluginRunContext<'_>,
-) -> Result<(Vec<Diagnostic>, Vec<IgnoreDirective>), AppError> {
+    class_artifacts: &[ClassArtifact],
+    source_mtimes: &HashMap<String, u128>,
+    strict_bytecode: bool,
+) -> Result<CheckEnginesOutput, AppError> {
     let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
     let changed_set = baseline.map(|b| &b.changed_files);
-    let ((graph_res, size_res), (pattern_res, ((structure_res, (docs_res, (co_change_res, (openapi_res, sql_res)))), plugin_res))) = rayon::join(
+    let class_ctx = class::ClassRunContext {
+        files,
+        class_artifacts,
+        source_mtimes,
+        baseline,
+        config_file,
+        strict_bytecode,
+    };
+    let ((graph_res, size_res), (pattern_res, (contract_res, plugin_res))) = rayon::join(
         || {
             rayon::join(
                 || graph::run_graph(&cfg.graph, all_edges, changed_set),
@@ -175,24 +244,8 @@ fn run_check_engines(
                 || {
                     rayon::join(
                         || {
-                            rayon::join(
-                                || structure::run_structure(repo_root, &cfg.structure, files),
-                                || {
-                                    rayon::join(
-                                        || docs::run_docs(repo_root, &cfg.docs, files),
-                                        || {
-                                            rayon::join(
-                                                || co_change::run_co_change(&cfg.co_change, files, baseline),
-                                                || {
-                                                    rayon::join(
-                                                        || openapi::run_openapi(&cfg.openapi, files),
-                                                        || sql::run_sql(&cfg.sql, files, baseline, config_file),
-                                                    )
-                                                },
-                                            )
-                                        },
-                                    )
-                                },
+                            run_contract_engines(
+                                repo_root, cfg, files, baseline, &class_ctx, config_file,
                             )
                         },
                         || plugin::run_plugins(&cfg.plugins, plugin_ctx),
@@ -207,16 +260,17 @@ fn run_check_engines(
     raw_diags.extend(size_res?);
     let pattern_out = pattern_res?;
     raw_diags.extend(pattern_out.diagnostics);
-    raw_diags.extend(structure_res?);
-    raw_diags.extend(docs_res?);
-    raw_diags.extend(co_change_res?);
-    raw_diags.extend(openapi_res?);
-    raw_diags.extend(sql_res?);
+    let (contract_diags, class_warnings) = contract_res?;
+    raw_diags.extend(contract_diags);
     raw_diags.extend(plugin_res?);
     raw_diags.extend(check_primitive_entries(cfg, files));
     let file_paths: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
     raw_diags.extend(rule_health::collect_empty_rule_diagnostics(cfg, &file_paths));
-    Ok((raw_diags, pattern_out.ignores))
+    Ok(CheckEnginesOutput {
+        raw_diags,
+        ignores: pattern_out.ignores,
+        warnings: class_warnings,
+    })
 }
 
 pub(super) fn check_primitive_entries(
@@ -331,6 +385,39 @@ fn try_run_baseline_action(
     Ok(None)
 }
 
+struct ClassInputs {
+    artifacts: Vec<ClassArtifact>,
+    source_mtimes: HashMap<String, u128>,
+    strict_bytecode: bool,
+}
+
+fn load_class_inputs(
+    repo_root: &Path,
+    cfg: &EffectiveConfig,
+    files: &[crate::model::FileSnapshot],
+) -> Result<ClassInputs, AppError> {
+    let (artifacts, source_mtimes) = if cfg.class.is_active() {
+        (
+            classfiles::scan_class_files(
+                repo_root,
+                &cfg.class.classes_dirs,
+                cfg.class.exclude_tests,
+            )?,
+            classfiles::collect_jvm_source_mtimes(repo_root, files),
+        )
+    } else {
+        (Vec::new(), HashMap::new())
+    };
+    let strict_bytecode = cfg.class.require_bytecode
+        || is_ci_env()
+        || cfg.governance.on_empty_rule == EmptyRuleAction::Error;
+    Ok(ClassInputs {
+        artifacts,
+        source_mtimes,
+        strict_bytecode,
+    })
+}
+
 fn cmd_check(
     repo_root: &Path,
     explicit_config: Option<&Path>,
@@ -373,11 +460,22 @@ fn cmd_check(
         ledger_path_override: None,
     };
 
-    let (raw_diags, ignores) = run_check_engines(
-        repo_root, &cfg, &files, &parsed_map, &all_edges, baseline.as_ref(), &plugin_ctx,
+    let class_inputs = load_class_inputs(repo_root, &cfg, &files)?;
+    let engines_out = run_check_engines(
+        repo_root,
+        &cfg,
+        &files,
+        &parsed_map,
+        &all_edges,
+        baseline.as_ref(),
+        &plugin_ctx,
+        &class_inputs.artifacts,
+        &class_inputs.source_mtimes,
+        class_inputs.strict_bytecode,
     )?;
+    warnings.extend(engines_out.warnings);
     let (after_inline, inline_suppressed) =
-        filter_disabled_and_suppressed(&cfg, raw_diags, &ignores, scope.as_ref());
+        filter_disabled_and_suppressed(&cfg, engines_out.raw_diags, &engines_out.ignores, scope.as_ref());
     if let Some(action_out) = try_run_baseline_action(repo_root, &cfg, args, &after_inline)? {
         return Ok(action_out);
     }

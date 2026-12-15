@@ -1,3 +1,4 @@
+pub mod classfiles;
 pub mod git;
 
 use crate::model::{normalize_rel_path, AppError, FileSnapshot};

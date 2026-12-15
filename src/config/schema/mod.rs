@@ -1,7 +1,12 @@
+pub mod class;
 pub mod governance;
 pub mod openapi;
 mod rules;
 pub mod sql;
+
+pub use class::{
+    ClassArchRule, ClassConfig, ClassModifierKind, ClassRuleForbid, ClassRuleMust, ClassSelector,
+};
 
 pub use governance::{
     is_rule_locked, normalize_sha256_hex, validate_baseline, validate_extends, validate_governance,
@@ -259,6 +264,7 @@ pub struct EffectiveConfig {
     pub co_change: Vec<CoChangeRule>,
     pub openapi: OpenApiConfig,
     pub sql: SqlConfig,
+    pub class: ClassConfig,
     pub radar: RadarConfig,
     pub baseline: BaselineConfig,
     pub governance: GovernanceConfig,

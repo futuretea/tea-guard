@@ -10,7 +10,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
-const FAST_FILES_WARNING: &str = "Fast --files mode checked file-local engines (size, pattern, docs); skipped repo-wide engines (graph, structure, co-change, openapi, sql, plugins).";
+const FAST_FILES_WARNING: &str = "Fast --files mode checked file-local engines (size, pattern, docs); skipped repo-wide engines (graph, structure, co-change, openapi, sql, class, plugins).";
 
 fn find_git_top_root(canon_root: &Path) -> PathBuf {
     for anc in canon_root.ancestors() {

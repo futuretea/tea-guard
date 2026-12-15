@@ -94,6 +94,7 @@ pub(crate) fn enforce_locked_against_ancestor(
     sections::check_size_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_sql_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_openapi_lock(ancestor_eff, merged_eff, locked)?;
+    sections::check_class_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_structure_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_docs_and_meta_lock(ancestor_eff, merged_eff, locked)?;
     Ok(())
