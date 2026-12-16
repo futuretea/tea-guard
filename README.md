@@ -23,6 +23,12 @@ In fast-moving and AI-assisted repositories, prose rules (`AGENTS.md`, `REVIEW.m
 
 ## Install
 
+### Homebrew (macOS & Linux — Recommended for global native CLI)
+
+```bash
+brew install futuretea/tap/tea-guard
+```
+
 ### npm / pnpm (Recommended for JS/TS repos & quick tryout)
 
 Prebuilt native binaries are distributed via platform-specific `optionalDependencies` with **zero `postinstall` scripts**:

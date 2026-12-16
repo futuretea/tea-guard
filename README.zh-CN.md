@@ -23,6 +23,12 @@
 
 ## 安装
 
+### Homebrew（macOS / Linux，推荐全局原生安装）
+
+```bash
+brew install futuretea/tap/tea-guard
+```
+
 ### npm / pnpm（推荐用于 JS/TS 仓库或快速试用）
 
 通过平台专属 `optionalDependencies` 分发预编译原生二进制，**零 `postinstall` 脚本**：
