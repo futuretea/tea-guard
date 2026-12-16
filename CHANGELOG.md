@@ -4,13 +4,15 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-15
 
 ### Added
 - **Pure-Rust JVM `.class` bytecode architecture gate (`class`)**: parses compiled `.class` files in-process via `ristretto_classfile` (zero JVM runtime) with Maven/Gradle auto-discovery (`classes_dirs`), `SourceFile` + `LineNumberTable` source line mapping, built-in guards (`forbid_reflection`, `forbid_field_injection`, `forbid_package_cycles`), ArchUnit-style `rules` (`select` + `must`/`forbid`), and strict-bytecode escalation in CI, `require_bytecode: true`, or `governance.on_empty_rule: error`.
+- **Standalone Configuration Reference (`docs/configuration.md`)**: complete `tea-guard.yaml` schema reference with defaults and validated minimal YAML examples for every engine and governance policy.
 
 ### Changed
 - **Enhanced Java source-level analysis**: added inline FQN expression extraction with local variable shadowing and constant guards, top-level declaration indexing, and unambiguous same-package class reference resolution.
+- **Documentation & npm packaging hygiene**: streamlined `README.md` / `README.zh-CN.md`, aligned `SECURITY.md`, `CONTRIBUTING.md`, and `skills/tea-guard/SKILL.md` with current engines and unsuppressible rules, and rewrote non-`LICENSE` relative README links to version-pinned GitHub URLs during `@futuretea/tea-guard` npm staging.
 
 ## [0.9.0] - 2026-12-15
 
@@ -113,7 +115,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Core engines: `graph` (`no_relative_parent`, `layer_stacks`, `isolate`, `no_cycles`, `forbid_imports`), diff-aware four-state `size` ratchet, AST/regex `pattern` rules and built-in presets, Git entropy `radar`, and fail-closed external `plugins` protocol with SHA-256 trust ledger.
 - Automated 5-platform GitHub Releases (`SHA256SUMS.txt`) and `@futuretea/tea-guard` npm wrapper + platform packages distribution.
 
-[Unreleased]: https://github.com/futuretea/tea-guard/compare/v0.9.0...HEAD
+[0.10.0]: https://github.com/futuretea/tea-guard/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/futuretea/tea-guard/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/futuretea/tea-guard/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/futuretea/tea-guard/compare/v0.6.0...v0.7.0
