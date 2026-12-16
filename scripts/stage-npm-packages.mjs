@@ -148,6 +148,68 @@ function stagePlatformPackage(target, version, artifactsDir, outDir, mainPkg) {
   fs.copyFileSync(path.join(REPO_ROOT, "LICENSE"), path.join(pkgDir, "LICENSE"));
 }
 
+const GITHUB_REPO_URL = "https://github.com/futuretea/tea-guard";
+const PACKAGED_RELATIVE_TARGETS = new Set(["LICENSE"]);
+
+function rewriteRelativeLinkTarget(rawTarget, version, isImage) {
+  if (/^(?:[a-z][a-z0-9+.-]*:|#|\/)/i.test(rawTarget)) {
+    return rawTarget;
+  }
+  const cleanTarget = rawTarget.replace(/^(?:\.\/)+/, "");
+  const pathOnly = cleanTarget.split(/[?#]/)[0];
+  if (!pathOnly || PACKAGED_RELATIVE_TARGETS.has(pathOnly)) {
+    return rawTarget;
+  }
+  const kind = isImage ? "raw" : "blob";
+  return `${GITHUB_REPO_URL}/${kind}/v${version}/${cleanTarget}`;
+}
+
+function updateFenceState(line, openFence) {
+  const match = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+  if (!match) return { toggled: false, openFence };
+  const [, marker, rest] = match;
+  const ch = marker[0];
+  if (!openFence) {
+    if (ch === "`" && rest.includes("`")) return { toggled: false, openFence };
+    return { toggled: true, openFence: { ch, len: marker.length } };
+  }
+  if (ch === openFence.ch && marker.length >= openFence.len && rest.trim() === "") {
+    return { toggled: true, openFence: null };
+  }
+  return { toggled: false, openFence };
+}
+
+function rewriteLinksOutsideCode(line, version) {
+  // Split out inline backtick code spans so literal examples like `[x](rel.md)` stay untouched.
+  const parts = line.split(/(`+[^`]*`+)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      return part.replace(
+        /(!?\[[^\]\n]*\]\()([^)\s]+)((?:\s+(?:"[^"]*"|'[^']*'))?\))/g,
+        (match, prefix, target, suffix) => {
+          const isImage = prefix.startsWith("!");
+          const rewritten = rewriteRelativeLinkTarget(target, version, isImage);
+          return rewritten === target ? match : `${prefix}${rewritten}${suffix}`;
+        }
+      );
+    })
+    .join("");
+}
+
+function rewriteReadmeRelativeLinks(markdown, version) {
+  let openFence = null;
+  return markdown
+    .split("\n")
+    .map((line) => {
+      const next = updateFenceState(line, openFence);
+      openFence = next.openFence;
+      if (next.toggled || openFence) return line;
+      return rewriteLinksOutsideCode(line, version);
+    })
+    .join("\n");
+}
+
 function stageMainPackage(version, outDir, mainPkg) {
   const mainDir = path.join(outDir, "tea-guard");
   fs.mkdirSync(path.join(mainDir, "bin"), { recursive: true });
@@ -157,7 +219,11 @@ function stageMainPackage(version, outDir, mainPkg) {
   const dstLauncher = path.join(mainDir, "bin/tea-guard.js");
   fs.copyFileSync(path.join(REPO_ROOT, "npm/tea-guard/bin/tea-guard.js"), dstLauncher);
   fs.chmodSync(dstLauncher, 0o755);
-  fs.copyFileSync(path.join(REPO_ROOT, "README.md"), path.join(mainDir, "README.md"));
+  const rawReadme = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
+  fs.writeFileSync(
+    path.join(mainDir, "README.md"),
+    rewriteReadmeRelativeLinks(rawReadme, version)
+  );
   fs.copyFileSync(path.join(REPO_ROOT, "LICENSE"), path.join(mainDir, "LICENSE"));
 }
 
