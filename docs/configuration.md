@@ -1,0 +1,452 @@
+# Configuration Reference (`tea-guard.yaml`)
+
+> **Pre-v1.0 Notice**: Configuration schema (`version: 1`) may evolve before v1.0 based on real-world feedback; compatibility locks at v1.0.
+
+This document is the complete reference for `tea-guard.yaml`. Every configuration section enforces strict field checking (`deny_unknown_fields`), so typos or unknown keys fail fast with exit code `2`.
+
+## Discovery, Defaults & Top-Level Keys
+
+`tea-guard` resolves configuration in this order:
+
+1. Explicit `--config <PATH>` CLI flag.
+2. `tea-guard.yaml` in the repository root (`--root <DIR>` or current directory).
+3. `.tea-guard.yaml` in the repository root.
+4. Built-in defaults (`extends_defaults: true`) when no configuration file exists.
+
+### Top-Level Keys
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `version` | integer | **required** (`1`) | Schema version. Must be `1`. |
+| `extends` | list | `[]` | Repository-confined parent configs (string path or `{ path, sha256 }`). |
+| `extends_defaults` | bool | `true` | Inherit built-in `size` thresholds (`600/80/15/+30/+10`), diff-scoped `graph/no-cycles`, and default `pattern.presets`. |
+| `disable` | list of strings | `[]` | Exact rule IDs (e.g. `graph/no-cycles`, `pattern/no-empty-catch`), built-in preset names (e.g. `no-bare-to-throw`), `no-cycles`, or `size` (the only engine-level shorthand). |
+| `exclude` | list of globs | `[]` | Global repository-relative globs excluded from scanning (in addition to `.gitignore`). |
+| `locked` | object | `{}` | Tamper-resistant governance lock rules for inherited configs. |
+| `baseline` | object | `{}` | External YAML baseline file for legacy findings. |
+| `governance` | object | `{}` | Anti-fake-green settings (`on_empty_rule`, `fixtures_dir`). |
+| `primitives` | list | `[]` | Single-entry safe primitive wrappers. |
+| `graph` | object | `{}` | Cross-language dependency graph rules. |
+| `structure` | object | `{}` | Directory structure and naming hygiene rules. |
+| `docs` | object | `{}` | Repository path drift checker for Markdown and skill files. |
+| `co_change` | list | `[]` | Diff-mode cross-file synchronization contracts. |
+| `openapi` | object | `{}` | Pure-static OpenAPI 3.0/3.1 contract gate. |
+| `sql` | object | `{}` | Pure-static SQL DDL and migration contract gate. |
+| `class` | object | `{}` | Pure-Rust JVM `.class` bytecode architecture gate. |
+| `size` | object | enabled (`600/80/15`) | Diff-aware four-state file/function size and cyclomatic complexity ratchet. |
+| `pattern` | object | default presets | Built-in presets and custom regex / Tree-sitter query rules. |
+| `radar` | object | see [Radar](#radar) | Read-only Git and architecture entropy report tuning. |
+| `languages` | object | auto-detected | Per-language module/import resolution overrides. |
+| `plugins` | list | `[]` | Opt-in external command plugins (see [README.md](../README.md#external-plugin-protocol-v1)). |
+
+---
+
+## Governance, Inheritance & Baseline
+
+### `extends`
+
+Offline, repository-confined configuration inheritance. `extends` **must be a YAML list** where each item is either a repository-relative path string or an object `{ path, sha256 }`.
+
+- Enforces repository confinement (rejects `..`, absolute paths, and escaping symlinks), cycle detection, max nesting depth `8`, max visited nodes `64`, and diamond deduplication.
+- Optional `sha256` (64 hex chars, optional `sha256:` prefix) is verified on the single read buffer before YAML parsing.
+- Emits a deterministic `config_digest` (`sha256:...`) in JSON output.
+
+```yaml
+version: 1
+extends:
+  - "config/base-guard.yaml"
+  - path: "config/security-guard.yaml"
+    sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+```
+
+### `locked`
+
+Tamper-resistant governance policy enforced monotonically across all locked ancestors regardless of multi-parent ordering.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `rules` | list of strings | `[]` | Exact rule IDs, engine prefixes (e.g. `sql`, `size`), or `graph/layer/<stack>` prefixes that child configs cannot disable, override, downgrade, relax, or shadow via overrides. |
+| `forbid_inline_ignore` | bool | `false` | Rejects inline `tea-guard:ignore` on locked rules with unsuppressible `meta/locked-ignore`. |
+| `forbid_baseline` | bool | `false` | Rejects baseline entries for locked rules with unsuppressible `meta/locked-baseline`. |
+| `forbid_global_exclude` | bool | `false` | Prevents child configs from widening top-level `exclude` beyond locked ancestors. |
+
+```yaml
+version: 1
+locked:
+  rules: ["size", "graph/layer/app-layers", "sql", "pattern/no-empty-catch"]
+  forbid_inline_ignore: true
+  forbid_baseline: true
+  forbid_global_exclude: true
+```
+
+### `baseline`
+
+External YAML baseline keyed by deterministic, line-independent diagnostic fingerprints (`tg1:<24hex>`). Designed for legacy debt in files that cannot hold inline comments (such as JSON OpenAPI specs or immutable SQL migrations).
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `path` | string | none | Repository-relative path to the baseline YAML file (e.g. `.tea-guard/baseline.yaml`). |
+| `fail_on_stale` | bool | `true` | Fail with unsuppressible `meta/baseline-stale` when a baseline entry no longer matches any violation (`false` downgrades to warning). |
+| `require_reason` | bool | `false` | Require non-empty `reason` on every baseline entry (`meta/baseline-metadata`). |
+| `require_owner` | bool | `false` | Require non-empty `owner` on every baseline entry (`meta/baseline-metadata`). |
+
+Refresh with `tea-guard check --write-baseline` or strictly shrink resolved entries with `tea-guard check --prune-baseline` (preserves existing `reason` and `owner`).
+
+```yaml
+# tea-guard.yaml
+baseline:
+  path: ".tea-guard/baseline.yaml"
+  fail_on_stale: true
+  require_reason: true
+  require_owner: true
+```
+
+Baseline file format (`.tea-guard/baseline.yaml`):
+
+```yaml
+version: 1
+entries:
+  - rule_id: "sql/missing-primary-key"
+    file: "migrations/0001_legacy.sql"
+    fingerprint: "tg1:a1b2c3d4e5f60718293a4b5c"
+    message: "Table 'legacy_logs' has no primary key"
+    reason: "Immutable legacy migration; tracked in #412"
+    owner: "@platform-db"
+```
+
+### `governance` & Self-Test Fixtures
+
+Prevents silent "fake green" rules that match zero files or never trigger on violations.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `on_empty_rule` | `off` \| `warn` \| `error` | `off` | Emit `meta/empty-rule-match` when a configured rule's globs match 0 repository files (`error` is unsuppressible). |
+| `fixtures_dir` | string | `.tea-guard/tests` | Repository-relative directory (no symlinks) containing `tea-guard test` fixture suites. |
+
+Each rule case under `.tea-guard/tests/<rule_id>/` requires a `fail/` directory (must emit at least one matching diagnostic) and supports an optional (recommended) `pass/` directory (must emit 0 matching diagnostics) plus an optional `case.yaml`:
+
+```text
+.tea-guard/tests/
+  pattern/no-raw-fetch/
+    case.yaml            # optional metadata and exact fail assertions
+    pass/ok.ts
+    fail/bad.ts
+```
+
+Optional `case.yaml` schema (`fail_expect[].file` is relative to `fail/`):
+
+```yaml
+rule: "pattern/no-raw-fetch" # optional; defaults to relative case directory path
+config: "tea-guard.yaml"     # optional repository-relative config override
+fail_expect:                 # optional exact assertions on fail/ diagnostics
+  - rule_id: "pattern/no-raw-fetch"
+    file: "bad.ts"           # relative to fail/
+    line: 3
+    severity: error
+    message_contains: "safeFetch"
+    # fingerprint: "tg1:..." # optional exact fingerprint match
+```
+
+---
+
+## Architecture & Hygiene Engines
+
+### `graph`
+
+Cross-language static import graph enforcement. Single `*` does **not** cross `/`; use `**` for recursive paths.
+
+- `no_relative_parent`: list of `{ paths, exclude, severity, why, hint }` forbidding `../` relative imports.
+- `layer_stacks`: list of `{ name, scope, exclude, allow_same_layer (default true), layers[] }`. Each layer defines `{ name, paths, can_import, allow_same_layer }` (per-layer `allow_same_layer` overrides stack default; omitting `can_import` allows importing the same or lower layers in list order).
+- `isolate`: list of `{ name, pattern, exclude, allow_shared, why }`. Use `src/features/*/**` (not `src/features/*`) so nested files match sibling isolation.
+- `no_cycles`: list of `{ name, paths, exclude, granularity: file | dir }`.
+- `forbid_imports`: list of `{ name, from, except_from, to, symbols, ignore_type_only, transitive, severity, why, hint }`.
+
+```yaml
+graph:
+  no_relative_parent:
+    - paths: ["src/**"]
+  layer_stacks:
+    - name: app-layers
+      scope: "src/**"
+      allow_same_layer: true
+      layers:
+        - name: core
+          paths: ["src/core/**"]
+          can_import: ["core"]
+        - name: service
+          paths: ["src/services/**"]
+          allow_same_layer: false
+          can_import: ["core"]
+        - name: api
+          paths: ["src/api/**"]
+  isolate:
+    - name: feature-isolation
+      pattern: "src/features/*/**"
+      allow_shared: ["src/features/_shared/**"]
+  no_cycles:
+    - name: acyclic-dirs
+      paths: ["src/**"]
+      granularity: dir
+  forbid_imports:
+    - name: no-db-in-ui
+      from: ["src/ui/**"]
+      except_from: ["src/ui/dev/**"]
+      to: ["src/db/**"]
+      transitive: true
+      ignore_type_only: true
+```
+
+### `primitives`
+
+Declarative single-entry safe primitive locks. Automatically excludes `entry` from the generated import/pattern check, generates a remediation hint pointing to `entry`, and fails check with `meta/missing-primitive-entry/<name>` if `entry` matches 0 repository files.
+
+Fields: `name` (required), `entry` (required), `scope` (default `["**/*"]`), `exclude`, `forbid_imports`, `symbols`, `ignore_type_only`, `transitive`, `forbid_pattern`, `forbid_query`, `language`, `severity` (`error` | `warn` | `info`), `message`, `why`, `hint`.
+
+```yaml
+primitives:
+  - name: http-client
+    entry: "src/infra/http.ts"
+    scope: ["src/**"]
+    forbid_imports: ["axios"]
+    forbid_pattern: "\\bfetch\\("
+    why: "All outbound HTTP calls must use centralized timeouts and tracing."
+```
+
+### `structure`
+
+Directory hygiene and retired-path tombstones.
+
+Fields: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths`, `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, and `overrides` (`{ path, max_files, max_subdirs }`).
+
+```yaml
+structure:
+  paths: ["src/**"]
+  forbid_dir_names: ["utils", "common", "misc"]
+  forbid_paths: ["src/legacy/**"]
+  max_files_per_dir: 15
+  max_subdirs_per_dir: 8
+  max_depth: 5
+  overrides:
+    - path: "src/generated"
+      max_files: 50
+```
+
+### `docs`
+
+Opt-in broken repository path link checker across documentation and skill files. Runs in both `--diff` and `--all` modes, skipping fenced code blocks and non-root prose tokens.
+
+Fields: `paths`, `exclude`, `roots` (auto-inferred from non-hidden top-level repo directories when empty), `ignore_patterns`.
+
+```yaml
+docs:
+  paths: ["README.md", "AGENTS.md", "docs/**/*.md"]
+  exclude: ["docs/archive/**"]
+  ignore_patterns: ["src/example/**"]
+```
+
+### `co_change`
+
+Diff-mode cross-file synchronization contracts. Triggers when matching files change or are deleted.
+
+Fields: `id`, `when`, `exclude`, `when_matching` (optional regex over added/modified/removed diff lines), `require`, `require_all` (default `false` — require any one vs all patterns), `severity`, `message`, `why`, `hint`.
+
+```yaml
+co_change:
+  - id: release-version-sync
+    when: ["Cargo.toml"]
+    when_matching: '^version\s*='
+    require: ["npm/tea-guard/package.json"]
+    require_all: true
+    message: "Cargo.toml version changed without updating npm/tea-guard/package.json."
+```
+
+---
+
+## Static Contract & Bytecode Engines
+
+### `openapi`
+
+Pure-static OpenAPI 3.0 / 3.1 (YAML and JSON) contract gate with repository-confined local `$ref` resolution and cycle detection.
+
+- **Top-level keys**: `paths`, `exclude`, `groups`, `route_prefixes`, `require_operation_id` (`false`), `allowed_tags`, `require_security` (`false`), `forbid_route_overlap` (`true`), `require_explicit_response_fields` (`false`), `require_enum_parameters`, `require_response_envelope`, `forbid_remote_refs` (`true`), `severity` (`error`).
+- **`groups[]` keys**: `name` (required; `"default"` is reserved when top-level `paths` is also set), `paths` (required), `exclude`, and optional per-group overrides `route_prefixes`, `require_security`, `require_response_envelope`, `allowed_tags`.
+
+```yaml
+openapi:
+  forbid_route_overlap: true
+  forbid_remote_refs: true
+  require_operation_id: true
+  require_explicit_response_fields: true
+  require_enum_parameters: ["status", "sort"]
+  groups:
+    - name: public-api
+      paths: ["api/public/**/*.yaml"]
+      route_prefixes: ["/v1/"]
+      require_security: true
+      allowed_tags: ["orders", "users"]
+      require_response_envelope: ["data", "request_id"]
+```
+
+### `sql`
+
+Pure-static SQL DDL and migration contract gate. Replays DDL files in sorted path order with zero live database connection and fails fast on dialect-mismatched flags.
+
+- **Core settings**: `dialect` (`generic` | `postgresql` | `mysql` | `sqlite`, default `generic`), `preset` (`safe` | `recommended`), `paths`, `exclude`, `severity` (`error`).
+- **Presets** (any individual boolean flag can still override the preset):
+  - `safe`: enables `check_foreign_key_integrity`, `check_transaction_safety`, `forbid_unqualified_dml`, `forbid_duplicate_migration_versions`.
+  - `recommended`: includes `safe` plus `forbid_destructive_ddl`, `forbid_modify_existing_migrations`, `require_primary_key`, `forbid_redundant_indexes`, `forbid_float_types`, and dialect-appropriate online-DDL/type guards below.
+- **Statement & schema guards**: `forbid_destructive_ddl`, `forbid_unqualified_dml`, `require_if_not_exists`, `require_primary_key`, `require_explicit_nullability`, `require_table_comment`, `require_column_comment`, `forbid_float_types`, `required_indexes` (`{ table, columns, unique, leading_only, where_clause }`; `unique: true` cannot combine with `leading_only: true`).
+- **Relation, index & multi-tenant guards**: `check_foreign_key_integrity`, `require_foreign_key_index`, `forbid_cascade_delete`, `forbid_redundant_indexes`, `forbid_fk_cycles`, `forbid_check_constraints`, `forbid_composite_foreign_keys`, `forbid_foreign_keys_on` (table names or `"*"`), `multi_tenant` (`{ column, exclude_tables, require_on_all_tables }`).
+- **Migration discipline & snapshot drift**: `forbid_modify_existing_migrations`, `forbid_duplicate_migration_versions`, `check_transaction_safety`, `schema_snapshot` (repository-relative SQL snapshot file for AST-level drift checks).
+- **Dialect-specific flags** (require matching `dialect`, otherwise exit `2`):
+  - `postgresql`: `require_concurrent_index` (`CREATE INDEX` only; `DROP INDEX CONCURRENTLY` is not currently enforced), `require_lock_timeout`, `require_not_valid_constraints`, `forbid_table_rewrite_ddl`, `require_timestamptz`.
+  - `mysql`: `require_utf8mb4`.
+  - `sqlite`: `require_strict_tables`.
+
+```yaml
+sql:
+  dialect: postgresql
+  preset: recommended
+  paths: ["migrations/*.sql"]
+  exclude: ["migrations/*.down.sql"]
+  require_foreign_key_index: true
+  forbid_cascade_delete: true
+  required_indexes:
+    - table: orders
+      columns: ["tenant_id", "created_at"]
+      leading_only: true
+      where_clause: "deleted_at IS NULL"
+  multi_tenant:
+    column: tenant_id
+    exclude_tables: ["schema_migrations"]
+    require_on_all_tables: true
+  schema_snapshot: "db/schema.sql"
+```
+
+### `class`
+
+Pure-Rust JVM `.class` bytecode architecture gate (zero JVM runtime required). Maps diagnostics back to `.java` / `.kt` / `.scala` source lines via `SourceFile` and `LineNumberTable`.
+
+- **Artifact discovery**: `classes_dirs` (repository-relative directories). When omitted, auto-discovers Maven (`target/classes`) and Gradle (`build/classes/{java,kotlin,scala}/main`), plus test class directories when `exclude_tests: false`.
+- **Scope & strictness**: `packages`, `exclude_packages`, `exclude_tests` (`true`), `severity` (`error`), `require_bytecode` (`false`). Missing or stale `.class` files warn and skip locally, and escalate to unsuppressible `error` diagnostics when `CI=true`/`1`, `require_bytecode: true`, or `governance.on_empty_rule: error`.
+- **Built-in guards**: `forbid_reflection`, `forbid_field_injection`, `forbid_package_cycles`.
+- **Declarative `rules[]`**: each rule has `id`, optional `description`/`severity`/`why`/`hint`, required `select`, and at least one of `must` or `forbid`:
+  - `select`: `reside_in`, `name_matching` (regex), `annotated_with`, `extend`, `implement`, `modifiers` (`public` | `abstract` | `final` | `interface` | `enum` | `record` | `annotation`).
+  - `must`: `reside_in`, `name_matching`, `annotated_with`, `not_annotated_with`, `extend`, `implement`, `modifiers`, `not_depend_on`.
+  - `forbid`: `depend_on`, `depend_on_annotated`, `call_methods` (`<fqn>.<method>`), `annotated_with`, `extend`, `implement`.
+  - Package globs use `*` (one segment) and `**` (recursive sub-packages).
+
+```yaml
+class:
+  packages: ["com.acme.**"]
+  forbid_reflection: true
+  forbid_field_injection: true
+  forbid_package_cycles: true
+  rules:
+    - id: domain-no-spring
+      select:
+        reside_in: ["com.acme.domain.**"]
+      forbid:
+        depend_on: ["org.springframework.**"]
+        call_methods: ["java.lang.System.exit"]
+      hint: "Keep domain classes framework-free."
+```
+
+---
+
+## Size, Pattern & Radar
+
+### `size`
+
+Diff-aware four-state ratchet with optional dual warning/error thresholds (`0 < warn < max`).
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `true` | Enable size and complexity checks. |
+| `warn_file_lines` / `max_file_lines` | none / `600` | File line-count warning / error threshold. |
+| `warn_func_lines` / `max_func_lines` | none / `80` | Function line-count warning / error threshold. |
+| `warn_cyclomatic` / `max_cyclomatic` | none / `15` | Cyclomatic complexity warning / error threshold. |
+| `legacy_growth_limit` | `30` | Max net added lines allowed on an already-oversized file in `--diff` mode. |
+| `legacy_func_growth_limit` | `10` | Max net added lines allowed on an already-oversized function in `--diff` mode. |
+| `exclude_tests` | `false` | Exclude detected test files from size checks. |
+| `exclude` | `[]` | Additional globs excluded from size checks. |
+| `overrides` | `[]` | Per-path threshold overrides (`{ paths, warn_*, max_*, legacy_* }`). |
+
+### `pattern`
+
+- **Built-in `presets`**:
+  - Enabled by default (`extends_defaults: true`): `no-bare-to-throw`, `no-empty-catch`, `no-only-tests`.
+  - Opt-in: `no-bare-todo` (tracks bare `TODO`/`FIXME` comments without issue/ticket links across all built-in Tree-sitter languages).
+- **Custom `rules[]`**: `{ id, paths, exclude, regex, mask_comments_and_strings, multiline, query, language, severity, message, why, hint }`. Specify either `regex` or Tree-sitter `query` + `language`.
+
+```yaml
+pattern:
+  presets: ["no-bare-todo"]
+  rules:
+    - id: no-console-log
+      paths: ["src/**/*.ts"]
+      regex: "\\bconsole\\.log\\("
+      mask_comments_and_strings: true
+      message: "Use the structured logger instead of console.log."
+```
+
+### `radar`
+
+Tuning options for read-only `tea-guard report`.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `window_days` | `14` | Git history window in days. |
+| `max_commits` | `200` | Maximum recent commits inspected. |
+| `dir_depth` | `2` | Directory aggregation depth for fix-streak and topology metrics. |
+| `fix_streak_threshold` | `3` | Consecutive `fix` commits in a directory required to emit `ALERT radar/fix-streak`. |
+| `top_hotspots` | `10` | Max file churn hotspots shown. |
+| `orphan_exclude` | `[]` | Extra globs excluded from zero-in-degree `ORPHAN` detection. |
+| `top_orphans` | `20` | Max orphan modules shown. |
+| `cross_domain_fix_threshold` | `3` | Minimum sibling domains touched in one fix commit to flag `CROSS_DOMAIN_FIX`. |
+| `top_cross_domain_fixes` | `10` | Max cross-domain fix clusters shown. |
+| `bypass_min_wrapper_callers` | `3` | Minimum internal callers for a layer wrapper before flagging external `BYPASS` candidates. |
+| `bypass_ignore` | `[]` | External packages excluded from `BYPASS` detection. |
+| `top_bypasses` | `10` | Max bypass candidates shown. |
+| `top_dirs` | `10` | Max directory fan-in/fan-out entries shown. |
+| `top_todos` | `10` | Max directory TODO/FIXME/HACK/XXX entries shown. |
+
+---
+
+## Language Resolution (`languages`)
+
+Most layouts are auto-discovered (monorepo nearest-ancestor `tsconfig.json`/`jsconfig.json`, `go.work`/`go.mod` with confined local `replace`, Rust crates, JVM source roots, Swift SPM `Sources/`/`Modules/`, PHP `composer.json` PSR-4, C# namespaces). Use `languages` when custom roots or include paths are needed:
+
+```yaml
+languages:
+  typescript:
+    tsconfig: "tsconfig.base.json"
+  go:
+    go_mod: "backend/go.mod"
+  python:
+    source_roots: ["src"]
+  java:
+    source_roots: ["service/src/main/java"]
+  kotlin:
+    source_roots: ["service/src/main/kotlin"]
+  scala:
+    source_roots: ["service/src/main/scala"]
+  swift:
+    module_roots: ["Packages/Core/Sources"]
+  php:
+    source_roots: ["app"]
+  ruby:
+    source_roots: ["lib"]
+  c:
+    include_dirs: ["include"]
+  cpp:
+    include_dirs: ["include"]
+  lua:
+    source_roots: ["lua"]
+```
+
+---
+
+## Inline Suppression & Unsuppressible Rules
+
+See [README.md](../README.md#inline-suppression-tea-guardignore) for comment syntax and [SECURITY.md](../SECURITY.md#security-model) for the authoritative list of unsuppressible security, governance, and strict-bytecode rules.

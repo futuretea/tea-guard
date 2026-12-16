@@ -4,6 +4,14 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
+## [Unreleased]
+
+### Added
+- **Pure-Rust JVM `.class` bytecode architecture gate (`class`)**: parses compiled `.class` files in-process via `ristretto_classfile` (zero JVM runtime) with Maven/Gradle auto-discovery (`classes_dirs`), `SourceFile` + `LineNumberTable` source line mapping, built-in guards (`forbid_reflection`, `forbid_field_injection`, `forbid_package_cycles`), ArchUnit-style `rules` (`select` + `must`/`forbid`), and strict-bytecode escalation in CI, `require_bytecode: true`, or `governance.on_empty_rule: error`.
+
+### Changed
+- **Enhanced Java source-level analysis**: added inline FQN expression extraction with local variable shadowing and constant guards, top-level declaration indexing, and unambiguous same-package class reference resolution.
+
 ## [0.9.0] - 2026-12-15
 
 ### Added
@@ -20,7 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Fast file-local check mode (`check --files <PATH>...`)**: runs `size`, `pattern`, and `docs` directly on target files (supporting `--all`, `--diff`, untracked files, repository confinement, and hierarchical nested/ancestor `.gitignore` resolution) while skipping repo-wide engines with an explicit warning and avoiding false cross-file `meta/baseline-stale` noise.
 - **Shrink-only baseline pruning (`check --prune-baseline`)**: forces a full-repository non-diff scan and removes only resolved baseline entries (`new ⊆ old`), preserving existing `reason`/`owner` metadata and never adding new violations.
 - **Dual-threshold `size` warnings**: adds optional `warn_file_lines`, `warn_func_lines`, and `warn_cyclomatic` (validated `0 < warn < max`, supported in `overrides`, enforced by `locked`) with distinct `:warn` fingerprints so baselined warnings never mask upgraded errors.
-- **Expanded `report` topology/debt summaries & `no-bare-todo` preset**: adds `structure_summary` (directory counts, depth, bucket dirs, mixed naming), `dependency_summary` (cross-directory fan-in/fan-out and Tarjan SCC directory cycles), `todo_summary` (Tree-sitter comment-only `TODO`/`FIXME`/`HACK`/`XXX` tracking), and `baseline_summary`; adds opt-in `pattern.presets: ["no-bare-todo"]` across all 17 built-in Tree-sitter languages (protected by `locked`).
+- **Expanded `report` topology/debt summaries & `no-bare-todo` preset**: adds `structure_summary` (directory counts, depth, bucket dirs, mixed naming), `dependency_summary` (cross-directory fan-in/fan-out and Tarjan SCC directory cycles), `todo_summary` (Tree-sitter comment-only `TODO`/`FIXME`/`HACK`/`XXX` tracking), and `baseline_summary`; adds opt-in `pattern.presets: ["no-bare-todo"]` across all 17 built-in Tree-sitter language variants (protected by `locked`).
 - **Focused rule self-testing & static repo pre-scan (`tea-guard test --rule <ID> --scan-repo --sample-limit <N>`)**: filters fixture runs by rule ID (exiting `2` if zero rules match) and optionally pre-scans the repository statically (auto-excluding `fixtures_dir/**`, never executing plugins) to preview existing violation counts and samples.
 
 ### Fixed
@@ -42,7 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - **Anti-fake-green controls (`governance.on_empty_rule` & `tea-guard test`)**: detects rules matching 0 repository files and provides a pure-static, in-process `pass/` + `fail/` rule & baseline fixture runner (never executing external plugins).
   - **Offline config inheritance (`extends`) & tamper-resistant `locked` rules**: repository-confined multi-parent/diamond `extends` with single-read `sha256` verification and `config_digest` attribution, plus monotonic `locked` policies blocking child `disable`, overrides, severity downgrades, guard relaxations, override-precedence shadowing, and runtime inline-ignore/baseline bypasses (`forbid_inline_ignore`, `forbid_baseline`, `forbid_global_exclude`).
 - **CI output formats & smarter `tea-guard init`**: added `--format github` (GitHub Actions workflow annotations) and `--format sarif` (SARIF 2.1.0); `tea-guard init` now auto-detects SQL migrations/dialects/presets and OpenAPI 3.x specs.
-- **CST-masked & multiline `pattern` regex**: added `mask_comments_and_strings: true` (preserving original line numbers across 13 Tree-sitter languages) and linear-time `multiline: true` matching.
+- **CST-masked & multiline `pattern` regex**: added `mask_comments_and_strings: true` (preserving original line numbers across all built-in Tree-sitter language families) and linear-time `multiline: true` matching.
 
 ### Changed
 - **JVM source-level import hardening**: external wildcard imports emit external edges, same-package references are handled accurately, and high-confidence inline fully-qualified annotations/types are extracted.
@@ -105,6 +113,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Core engines: `graph` (`no_relative_parent`, `layer_stacks`, `isolate`, `no_cycles`, `forbid_imports`), diff-aware four-state `size` ratchet, AST/regex `pattern` rules and built-in presets, Git entropy `radar`, and fail-closed external `plugins` protocol with SHA-256 trust ledger.
 - Automated 5-platform GitHub Releases (`SHA256SUMS.txt`) and `@futuretea/tea-guard` npm wrapper + platform packages distribution.
 
+[Unreleased]: https://github.com/futuretea/tea-guard/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/futuretea/tea-guard/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/futuretea/tea-guard/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/futuretea/tea-guard/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/futuretea/tea-guard/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/futuretea/tea-guard/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/futuretea/tea-guard/compare/v0.3.0...v0.4.0

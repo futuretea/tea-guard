@@ -8,4 +8,4 @@
 - [ ] `cargo clippy --all-targets -- -D warnings`
 - [ ] `cargo test`
 - [ ] `cargo run -- check --all --format agent`
-- [ ] Updated `README.md` / `CHANGELOG.md` if behavior or config schema changed
+- [ ] Updated `docs/configuration.md`, `README.md`, `README.zh-CN.md`, `skills/tea-guard/SKILL.md`, `SECURITY.md`, and `CHANGELOG.md` as applicable

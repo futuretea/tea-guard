@@ -29,15 +29,22 @@ cargo build --release
 
 ## Architecture Boundaries
 
-`tea-guard` enforces its own layered architecture via `tea-guard.yaml`:
+`tea-guard` enforces its own layered architecture via `tea-guard.yaml` (`graph.layer_stacks` `tea-guard-layers`):
 
-- **Layer order**: `src/model/` → `src/config/`, `src/fs/` → `src/lang/` → `src/engine/` → `src/cli/`, `src/output/` → `src/app/`
-- **Engine isolation**: Built-in engines under `src/engine/` are pure and isolated from each other and from `src/fs/`, `src/cli/`, `src/output/`, and `src/app/`.
-- **Zero subprocesses in core**: Only `src/fs/git.rs` and `src/engine/plugin/` may spawn subprocesses (`std::process::Command`). Language parsers and built-in engines must stay purely offline and static.
+| Layer | Paths | Allowed imports (`can_import`) |
+|-------|-------|--------------------------------|
+| `model` | `src/model/**` | `model` |
+| `foundation` | `src/config/**`, `src/fs/**` | `model`, `foundation` |
+| `lang` | `src/lang/**` | `model`, `src/config/**`, `lang` (no `src/fs/**`) |
+| `engine` | `src/engine/<engine>/**`, `src/engine/co_change.rs`, `src/engine/docs.rs` (excluding `src/engine/mod.rs`) | `model`, `src/config/**`, `lang` (`allow_same_layer: false`; isolated from other engines and from `src/fs/**`, `src/cli/**`, `src/output/**`, `src/app/**`) |
+| `cli-output` | `src/cli/**`, `src/output/**` | `model`, `cli-output` (no `engine`, `lang`, `config`, or `fs`) |
+| `app` | `src/app/**` | All lower layers |
+
+- **Zero subprocesses in core**: Language parsers (`src/lang/`) and built-in static engines must stay purely offline and static (`no-command-in-core`). Production `std::process::Command` usage is restricted to `src/fs/git.rs` (Git metadata/diffs), `src/engine/plugin/` (explicitly trusted external plugins), and `src/app/report_html.rs` (direct OS browser opener for `report --format html --open`, without shell invocation).
 - **Size discipline**: Keep files ≤ 600 lines, functions ≤ 80 lines, and cyclomatic complexity ≤ 15 (test helpers have relaxed overrides in `tea-guard.yaml`).
 
 ## Guidelines for Changes
 
 - **Keep rules general and low-noise**: Built-in engines and defaults must work across heterogeneous repositories without overfitting to a single project layout.
 - **Prove bug fixes with failing tests**: Write a regression test that genuinely fails against the pre-fix behavior before fixing the implementation.
-- **Update docs & version parity**: If you add a config field or CLI flag, update `README.md` (and `tea-guard init` templates if appropriate). Any version bump in `Cargo.toml` must also update `npm/tea-guard/package.json`.
+- **Update docs & version parity**: If you add or change a config field, CLI flag, engine, or security boundary, update `docs/configuration.md`, `README.md`, `README.zh-CN.md`, `skills/tea-guard/SKILL.md`, `CHANGELOG.md`, and `SECURITY.md` (plus `tea-guard init` templates if appropriate). Any version bump in `Cargo.toml` must also update `version` and `optionalDependencies` in `npm/tea-guard/package.json`.
