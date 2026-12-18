@@ -4,6 +4,11 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
+## [0.10.1] - 2026-12-17
+
+### Fixed
+- **Linux npm optional dependency metadata (`libc`)**: set `libc: ["glibc"]` instead of `["gnu"]` in staged Linux platform packages (`@futuretea/tea-guard-linux-x64-gnu` and `@futuretea/tea-guard-linux-arm64-gnu`) so npm and pnpm install the prebuilt Linux binary instead of skipping it as incompatible.
+
 ## [0.10.0] - 2026-12-15
 
 ### Added
