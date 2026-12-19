@@ -1,4 +1,5 @@
 import copy
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-import mutate as m
+RUNNER = Path(__file__).resolve().parents[2] / "skills/tea-guard/scripts/go-mutation.py"
+spec = importlib.util.spec_from_file_location("go_mutation", RUNNER)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
 
 
 class Probes(unittest.TestCase):

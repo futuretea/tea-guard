@@ -61,8 +61,15 @@ cargo install --path .
 This repository ships a standalone Agent Skill at [skills/tea-guard/SKILL.md](skills/tea-guard/SKILL.md) so AI coding agents use `--format agent`, respect fail-closed plugin trust and locked policies, and verify custom rules with `tea-guard test`:
 
 ```bash
-npx skills add futuretea/tea-guard
+npx skills add futuretea/tea-guard --skill tea-guard -g
 ```
+
+The skill includes optional mutation testing guides and scripts for
+[Go](skills/tea-guard/references/go-mutation.md) and
+[TypeScript with Vitest](skills/tea-guard/references/ts-mutation.md).
+The command installs the skill outside the target, in your user profile.
+Only set up runtime dependencies when using a guide in an authorized isolated
+job. Installing the CLI alone leaves these tools out. Static checks never run them.
 
 ## Quick Start
 

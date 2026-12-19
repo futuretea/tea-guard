@@ -61,8 +61,13 @@ cargo install --path .
 本仓库内置独立的通用 Agent Skill（[skills/tea-guard/SKILL.md](skills/tea-guard/SKILL.md)），帮助 AI 编码助手正确使用 `--format agent`、遵守插件信任与锁定规则红线，并通过 `tea-guard test` 验证自定义规则：
 
 ```bash
-npx skills add futuretea/tea-guard
+npx skills add futuretea/tea-guard --skill tea-guard -g
 ```
+
+该 Skill 附带 [Go](skills/tea-guard/references/go-mutation.md) 和
+[TypeScript + Vitest](skills/tea-guard/references/ts-mutation.md) 的可选变异测试指南与脚本。
+以上命令将 Skill 安装到目标仓库之外的用户目录。需要验证关键断言时，再按指南在已获授权的隔离环境中准备依赖。
+单独安装 CLI 不包含这些脚本，静态检查也不会执行它们。
 
 ## 快速上手
 

@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { validateDependencies, candidates, classify, execute, sha } = require('./mutate.cjs');
+const runner = path.resolve(__dirname, '../../skills/tea-guard/scripts/ts-mutation.cjs');
+const { validateDependencies, candidates, classify, execute, sha } = require(runner);
 
 test('TypeScript AST limits edits to changed operators, including TSX and Unicode', () => {
   for (const ext of ['ts','cts','mts','tsx']) {
@@ -82,7 +83,7 @@ test('real Vitest, clean snapshot, external reader, skipped diff and failed base
       path.join(cwd,'node_modules'), { recursive:true, verbatimSymlinks:true });
     let digest = '';
     const cli = (args=[], code=0, extra={}) => {
-      const r = spawnSync(process.execPath, [path.join(__dirname,'mutate.cjs'),'--base',base,...args],
+      const r = spawnSync(process.execPath, [runner,'--base',base,...args],
         { cwd, encoding:'utf8', env:{ ...process.env, TEA_MUTATION_SHA256:digest, ...extra } });
       assert.equal(r.status, code, r.stderr + r.stdout);
       return r.stdout ? JSON.parse(r.stdout) : null;
@@ -105,7 +106,7 @@ test('real Vitest, clean snapshot, external reader, skipped diff and failed base
     commit();
     assert.equal(cli([],2).baseline.status,'test_failure');
     cli(['--read',file],2);
-    const skip = spawnSync(process.execPath,[path.join(__dirname,'mutate.cjs'),'--base',head],
+    const skip = spawnSync(process.execPath,[runner,'--base',head],
       { cwd, encoding:'utf8' });
     assert.equal(JSON.parse(skip.stdout).state,'skipped');
   } finally { fs.rmSync(tmp,{recursive:true,force:true}); }

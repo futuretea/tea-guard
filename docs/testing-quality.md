@@ -39,10 +39,11 @@ value at the limit and the first value above it. If this settles the question,
 stop there.
 
 When the strength of a critical assertion is still unclear, an authorized
-isolated job can run the [Go](../examples/go-mutation/README.md) or
-[TypeScript with Vitest](../examples/ts-mutation/README.md) example. Both
-scripts are external experiments. Installing the CLI alone does not install
-them. Keep the default four-point budget unless the task calls for a wider run.
+isolated job can run the [Go](../skills/tea-guard/references/go-mutation.md)
+or [TypeScript with Vitest](../skills/tea-guard/references/ts-mutation.md)
+runner from the [tea-guard skill](../skills/tea-guard/SKILL.md). Install the
+whole skill outside the target. Binary releases contain only the static CLI.
+Keep the default four-point budget unless the task calls for a wider run.
 
 Check that the sample actually touched the decision in question and ran the
 relevant tests. If it missed either, the question remains open. A surviving

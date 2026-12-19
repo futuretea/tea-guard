@@ -246,7 +246,7 @@ function options() {
 
 async function main() {
   const args = options();
-  if (args.help) return console.log('node mutate.cjs --base <ancestor> [--build] [--limit 1..100] [--read report | --plugin report]');
+  if (args.help) return console.log('node ts-mutation.cjs --base <ancestor> [--build] [--limit 1..100] [--read report | --plugin report]');
   const { limit } = args;
   const head = revision('HEAD'), base = revision(args.base);
   clean(head);

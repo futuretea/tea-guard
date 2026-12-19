@@ -4,6 +4,12 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
+## [Unreleased]
+
+### Changed
+
+- Ship the optional Go and TypeScript mutation runners and their guides with the existing `tea-guard` skill. The CLI stays static and has no new runtime dependencies.
+
 ## [0.10.1] - 2026-12-17
 
 ### Fixed

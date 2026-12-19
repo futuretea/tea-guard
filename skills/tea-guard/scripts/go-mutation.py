@@ -1,4 +1,4 @@
-"""Optional Go diff probes for trusted POSIX jobs. See README.md before running."""
+"""Optional Go diff probes for trusted POSIX jobs. See references/go-mutation.md before running."""
 import argparse
 from contextlib import suppress
 import hashlib
@@ -148,16 +148,20 @@ def select(files, base, head, limit):
     return len(points), points[:limit]
 
 
+def count_passes(events, names, passed):
+    for event in events:
+        if "Package" in event:
+            passed.setdefault(event["Package"], 0)
+    for package, _, action in names:
+        passed[package] += int(action == "pass")
+
+
 def classify(code, raw, passed=None):
     events = [json.loads(line) for line in raw.splitlines() if line.startswith(b"{")]
     names = sorted([e["Package"], e["Test"], e["Action"]] for e in events
                    if "Test" in e and e["Action"] in ("pass", "skip"))
     if passed is not None:
-        for event in events:
-            if "Package" in event:
-                passed.setdefault(event["Package"], 0)
-        for package, _, action in names:
-            passed[package] += int(action == "pass")
+        count_passes(events, names, passed)
     if b"panic: test timed out" in raw:
         return "timeout", names
     if any(e["Action"] == "build-fail" or e.get("FailedBuild") for e in events):

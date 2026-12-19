@@ -17,6 +17,15 @@
    - Strict JVM bytecode mode (`CI=true|1`, `class.require_bytecode: true`, or `governance.on_empty_rule: error`): `class/missing-bytecode`, `class/stale-bytecode`, and `class/invalid-classfile`.
 5. **Confined path resolution & tamper-resistant governance**: All repository-relative path references are canonicalized and confined inside `canonical_repo_root` (rejecting `..`, absolute paths, and escaping symlinks), including `extends` chains (with optional single-read `sha256` verification, cycle/depth/node limits, and `config_digest`), `baseline.path`, `governance.fixtures_dir` (all symlinks rejected), Go local `replace` targets, `docs` path checks, `openapi` local `$ref`, `sql.schema_snapshot`, `class.classes_dirs`, and `check --files`. `locked` policies are enforced monotonically across all locked ancestors regardless of multi-parent ordering.
 
+## Optional skill scripts
+
+The Go and TypeScript mutation runners execute project code. Installing the
+skill and running static checks never invoke them. Review the skill source
+and target first. Use a separate authorized job without credentials, production
+data or network access during tests. A fresh copy of the code provides no
+sandbox. Keep reports outside the target and verify them using a digest
+recorded by the trusted job before reusing their results.
+
 ## Supported Versions
 
 Security fixes are applied to the latest `0.x` minor release on `main`.
