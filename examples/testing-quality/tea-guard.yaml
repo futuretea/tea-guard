@@ -1,0 +1,18 @@
+version: 1
+pattern:
+  rules:
+    - id: go-self-equal
+      paths: ["**/*_test.go"]
+      language: go
+      severity: warn
+      query: |
+        ((call_expression
+           function: (selector_expression
+             operand: (identifier) @pkg
+             field: (field_identifier) @fn)
+           arguments: (argument_list
+             . (identifier) . (identifier) @lhs . (identifier) @rhs)) @call
+         (#match? @pkg "^(assert|require)$")
+         (#eq? @fn "Equal")
+         (#eq? @lhs @rhs))
+      message: "Equal compares the same identifier. Check the expected value."

@@ -88,6 +88,8 @@ tea-guard trust
 
 > **提示**：在尚未创建 `.tea-guard/tests/<rule_id>/{pass,fail}`（或 `governance.fixtures_dir`）样例目录前，直接执行 `tea-guard test` 会以退出码 `2` 报错。目录结构与 `case.yaml` 格式见 [Governance & Self-Test Fixtures](docs/configuration.md#governance--self-test-fixtures)（English）。
 
+[可选的 Go 断言检查](docs/testing-quality.md)提供可运行的规则与正反样例。
+
 `tea-guard check --format agent` 输出示例：
 
 ```text

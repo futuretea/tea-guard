@@ -88,6 +88,8 @@ tea-guard trust
 
 > **Note**: `tea-guard test` exits with code `2` until you add at least one fixture suite under `.tea-guard/tests/<rule_id>/{pass,fail}` (or `governance.fixtures_dir`). See [Governance & Self-Test Fixtures](docs/configuration.md#governance--self-test-fixtures).
 
+See the [optional Go assertion check](docs/testing-quality.md) for a runnable pattern with pass and fail fixtures.
+
 Example `tea-guard check --format agent` output:
 
 ```text
