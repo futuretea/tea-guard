@@ -8,6 +8,7 @@ use crate::model::{normalize_rel_path, AppError, DiffBaseline, FileSnapshot};
 use crate::output;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::{BTreeSet, HashMap};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 const FAST_FILES_WARNING: &str = "Fast --files mode checked file-local engines (size, pattern, docs); skipped repo-wide engines (graph, structure, co-change, openapi, sql, class, plugins).";
@@ -157,8 +158,9 @@ fn load_target_snapshots(
     repo_root: &Path,
     raw_paths: &[PathBuf],
     extra_excludes: &[String],
+    has_asset_budgets: bool,
     warnings: &mut Vec<String>,
-) -> Result<Vec<FileSnapshot>, AppError> {
+) -> Result<(Vec<FileSnapshot>, Vec<String>), AppError> {
     let canon_root = std::fs::canonicalize(repo_root).map_err(|e| {
         AppError::Config(format!(
             "failed to canonicalize repo root '{}': {e}",
@@ -169,6 +171,7 @@ fn load_target_snapshots(
     let mut gitignore = GitignoreStack::new(&canon_root);
     let mut seen = BTreeSet::new();
     let mut snapshots = Vec::new();
+    let mut target_rels = Vec::new();
 
     for raw in raw_paths {
         let (rel, abs) = resolve_target_file(repo_root, &canon_root, raw)?;
@@ -179,15 +182,26 @@ fn load_target_snapshots(
             warnings.push(format!("Skipped ignored or excluded file '{rel}'."));
             continue;
         }
+        target_rels.push(rel.clone());
+        if is_binary_prefix(&abs)? {
+            if !has_asset_budgets {
+                warnings.push(format!("Skipped binary file '{rel}'."));
+            }
+            continue;
+        }
         let bytes = std::fs::read(&abs).map_err(|e| {
             AppError::Io(format!("failed to read `--files` target '{rel}': {e}"))
         })?;
         if bytes.contains(&0) {
-            warnings.push(format!("Skipped binary file '{rel}'."));
+            if !has_asset_budgets {
+                warnings.push(format!("Skipped binary file '{rel}'."));
+            }
             continue;
         }
         let Ok(content) = String::from_utf8(bytes) else {
-            warnings.push(format!("Skipped non-UTF-8 file '{rel}'."));
+            if !has_asset_budgets {
+                warnings.push(format!("Skipped non-UTF-8 file '{rel}'."));
+            }
             continue;
         };
         let line_count = content.lines().count();
@@ -198,7 +212,19 @@ fn load_target_snapshots(
         });
     }
     snapshots.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    Ok(snapshots)
+    target_rels.sort();
+    Ok((snapshots, target_rels))
+}
+
+fn is_binary_prefix(abs: &Path) -> Result<bool, AppError> {
+    let mut file = std::fs::File::open(abs).map_err(|e| {
+        AppError::Io(format!("failed to open `--files` target '{}': {e}", abs.display()))
+    })?;
+    let mut probe = [0u8; 8192];
+    let n = file.read(&mut probe).map_err(|e| {
+        AppError::Io(format!("failed to read `--files` target '{}': {e}", abs.display()))
+    })?;
+    Ok(probe[..n].contains(&0))
 }
 
 fn resolve_files_diff_baseline(
@@ -233,7 +259,9 @@ pub(super) fn cmd_check_files(
 ) -> Result<(String, i32), AppError> {
     let cfg = config::load_config(repo_root, explicit_config)?;
     let mut warnings = Vec::new();
-    let files = load_target_snapshots(repo_root, &args.files, &cfg.exclude, &mut warnings)?;
+    let has_asset_budgets = cfg.size.enabled && !cfg.size.asset_budgets.is_empty();
+    let (files, target_rels) =
+        load_target_snapshots(repo_root, &args.files, &cfg.exclude, has_asset_budgets, &mut warnings)?;
     let (baseline, diff_base) =
         resolve_files_diff_baseline(repo_root, args, &files, &cfg.exclude, &mut warnings)?;
 
@@ -246,6 +274,16 @@ pub(super) fn cmd_check_files(
 
     let mut raw_diags = Vec::new();
     raw_diags.extend(size::run_size(&cfg.size, &files, &parsed_map, baseline.as_ref())?);
+    if has_asset_budgets {
+        let base_ref = baseline.as_ref().map(|b| b.base_ref.as_str());
+        let assets = fs::assets::scan_target_asset_files(
+            repo_root,
+            &target_rels,
+            &cfg.size.asset_budgets,
+            base_ref,
+        )?;
+        raw_diags.extend(size::run_asset_budgets(&cfg.size, &assets, baseline.is_some())?);
+    }
     let pat_out = pattern::run_pattern(&cfg.pattern, &files, &parsed_map, baseline.as_ref())?;
     raw_diags.extend(pat_out.diagnostics);
     raw_diags.extend(docs::run_docs(repo_root, &cfg.docs, &files)?);
@@ -287,13 +325,14 @@ mod tests {
         std::fs::write(dir.path().join("ok.ts"), "export const ok = 1;\n").unwrap();
 
         let mut warnings = Vec::new();
-        assert!(load_target_snapshots(dir.path(), &[PathBuf::from("../secret.ts")], &[], &mut warnings).is_err());
-        assert!(load_target_snapshots(dir.path(), &[outside_file], &[], &mut warnings).is_err());
+        assert!(load_target_snapshots(dir.path(), &[PathBuf::from("../secret.ts")], &[], false, &mut warnings).is_err());
+        assert!(load_target_snapshots(dir.path(), &[outside_file], &[], false, &mut warnings).is_err());
 
-        let snaps = load_target_snapshots(
+        let (snaps, _) = load_target_snapshots(
             dir.path(),
             &[PathBuf::from("ignored.ts"), PathBuf::from("ok.ts")],
             &[],
+            false,
             &mut warnings,
         )
         .unwrap();
@@ -325,7 +364,7 @@ mod tests {
         std::fs::write(sub_root.join("src/nested/ok.ts"), "export const b = 2;\n").unwrap();
 
         let mut warnings = Vec::new();
-        let snaps = load_target_snapshots(
+        let (snaps, _) = load_target_snapshots(
             &sub_root,
             &[
                 PathBuf::from("src/a.secret.ts"),
@@ -335,6 +374,7 @@ mod tests {
                 PathBuf::from("src/nested/ok.ts"),
             ],
             &[],
+            false,
             &mut warnings,
         )
         .unwrap();

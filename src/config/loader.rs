@@ -292,6 +292,7 @@ fn merge_size(
             exclude_tests: raw.exclude_tests.unwrap_or(d.exclude_tests),
             exclude: raw.exclude.unwrap_or(d.exclude),
             overrides: raw.overrides.unwrap_or(d.overrides),
+            asset_budgets: raw.asset_budgets.unwrap_or(d.asset_budgets),
         },
         None => SizeConfig { enabled: extends_defaults && d.enabled, ..d },
     };

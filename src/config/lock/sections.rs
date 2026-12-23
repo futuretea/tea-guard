@@ -26,7 +26,35 @@ pub(super) fn check_size_lock(
     }
     check_size_thresholds(ps, ms, locked)?;
     check_no_extra_items(&ps.exclude, &ms.exclude, "`size.exclude` glob")?;
-    check_size_overrides(ps, ms, locked)
+    check_size_overrides(ps, ms, locked)?;
+    check_asset_budgets_lock(ps, ms, locked)
+}
+
+fn check_asset_budgets_lock(
+    ps: &SizeConfig,
+    ms: &SizeConfig,
+    locked: &LockedConfig,
+) -> Result<(), AppError> {
+    for pb in &ps.asset_budgets {
+        let rid = format!("size/asset-budget/{}", pb.name);
+        if !is_rule_locked(locked, &rid) && !is_rule_locked(locked, "size/asset-budget") {
+            continue;
+        }
+        let Some(mb) = ms.asset_budgets.iter().find(|b| b.name == pb.name) else {
+            return Err(AppError::Config(format!(
+                "cannot remove locked asset budget rule '{rid}'"
+            )));
+        };
+        let warn_rel = pb.warn_bytes.is_some_and(|pw| mb.warn_bytes.is_none_or(|mw| mw > pw));
+        if mb.max_bytes > pb.max_bytes || warn_rel || mb.severity > pb.severity {
+            return Err(AppError::Config(format!(
+                "cannot relax locked asset budget rule '{rid}'"
+            )));
+        }
+        check_retained_items(&pb.paths, &mb.paths, "`size.asset_budgets[].paths` glob")?;
+        check_no_extra_items(&pb.exclude, &mb.exclude, "`size.asset_budgets[].exclude` glob")?;
+    }
+    Ok(())
 }
 
 fn warn_relaxed(parent: Option<usize>, child: Option<usize>) -> bool {

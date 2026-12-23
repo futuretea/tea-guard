@@ -36,11 +36,11 @@ cargo build --release
 | `model` | `src/model/**` | `model` |
 | `foundation` | `src/config/**`, `src/fs/**` | `model`, `foundation` |
 | `lang` | `src/lang/**` | `model`, `src/config/**`, `lang` (no `src/fs/**`) |
-| `engine` | `src/engine/<engine>/**`, `src/engine/co_change.rs` (excluding `src/engine/mod.rs`) | `model`, `src/config/**`, `lang` (`allow_same_layer: false`; isolated from other engines and from `src/fs/**`, `src/cli/**`, `src/output/**`, `src/app/**`) |
+| `engine` | `src/engine/<engine>/**` (excluding `src/engine/mod.rs`) | `model`, `src/config/**`, `lang` (`allow_same_layer: false`; isolated from other engines and from `src/fs/**`, `src/cli/**`, `src/output/**`, `src/app/**`) |
 | `cli-output` | `src/cli/**`, `src/output/**` | `model`, `cli-output` (no `engine`, `lang`, `config`, or `fs`) |
 | `app` | `src/app/**` | All lower layers |
 
-- **Zero subprocesses in core**: Language parsers (`src/lang/`) and built-in static engines must stay purely offline and static (`no-command-in-core`). Production `std::process::Command` usage is restricted to `src/fs/git.rs` (Git metadata/diffs), `src/engine/plugin/` (explicitly trusted external plugins), and `src/app/report_html.rs` (direct OS browser opener for `report --format html --open`, without shell invocation).
+- **Zero subprocesses in core**: Language parsers (`src/lang/`) and built-in static engines must stay purely offline and static (`no-command-in-core`). Production `std::process::Command` usage is restricted to `src/fs/git.rs` and `src/fs/assets.rs` (Git metadata/diffs), `src/engine/plugin/` (explicitly trusted external plugins), and `src/app/report_html.rs` (direct OS browser opener for `report --format html --open`, without shell invocation).
 - **Size discipline**: Keep files ≤ 600 lines, functions ≤ 80 lines, and cyclomatic complexity ≤ 15 (test helpers have relaxed overrides in `tea-guard.yaml`).
 
 ## Guidelines for Changes

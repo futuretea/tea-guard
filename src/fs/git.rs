@@ -87,7 +87,7 @@ pub fn resolve_git_common_dir(repo_root: &Path) -> Option<std::path::PathBuf> {
     (backref_path.parent() == Some(canon_root.as_path())).then_some(canon_common)
 }
 
-fn resolve_git_prefix(repo_root: &Path) -> String {
+pub(super) fn resolve_git_prefix(repo_root: &Path) -> String {
     let out = Command::new("git")
         .args(["rev-parse", "--show-prefix"])
         .current_dir(repo_root)
@@ -106,7 +106,7 @@ fn resolve_git_prefix(repo_root: &Path) -> String {
     }
 }
 
-fn strip_git_prefix(raw: &str, prefix: &str) -> Option<String> {
+pub(super) fn strip_git_prefix(raw: &str, prefix: &str) -> Option<String> {
     let norm = normalize_rel_path(raw.trim());
     if norm.is_empty() {
         return None;
@@ -136,7 +136,7 @@ fn resolve_commit_sha(repo_root: &Path, rev: &str) -> Result<String, AppError> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn resolve_diff_base_sha(
+pub(super) fn resolve_diff_base_sha(
     repo_root: &Path,
     rev: &str,
 ) -> Result<(String, Option<(String, String)>), AppError> {

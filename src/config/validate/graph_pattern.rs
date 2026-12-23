@@ -64,6 +64,33 @@ pub(crate) fn validate_graph(graph: &GraphConfig) -> Result<(), AppError> {
         )?;
     }
 
+    let mut seen_unreach = HashSet::new();
+    for (i, rule) in graph.no_unreachable.iter().enumerate() {
+        if rule.name.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`graph.no_unreachable[{i}].name` must not be empty"
+            )));
+        }
+        if !seen_unreach.insert(rule.name.as_str()) {
+            return Err(AppError::Config(format!(
+                "duplicate `graph.no_unreachable` rule name '{}'",
+                rule.name
+            )));
+        }
+        if rule.scope.is_empty() {
+            return Err(AppError::Config(format!(
+                "`graph.no_unreachable[{i}].scope` (name '{}') must not be empty",
+                rule.name
+            )));
+        }
+        validate_globs(&format!("graph.no_unreachable[{i}].scope"), &rule.scope)?;
+        validate_globs(&format!("graph.no_unreachable[{i}].exclude"), &rule.exclude)?;
+        validate_globs(
+            &format!("graph.no_unreachable[{i}].entrypoints"),
+            &rule.entrypoints,
+        )?;
+    }
+
     Ok(())
 }
 

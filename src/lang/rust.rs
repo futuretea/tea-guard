@@ -418,12 +418,13 @@ fn probe_rust_module(base: &str, segs: &[String], scanned: &HashSet<String>) -> 
     fallbacks.into_iter().find(|cand| scanned.contains(cand))
 }
 
-/// Collect Rust source files declared via external `mod <ident>;` items (non-`#[cfg(test)]`).
-/// Used by read-only orphan radar without emitting ImportEdges (which would create false cycles with `super::`).
-pub fn collect_declared_mod_files(
+/// Collect directed `(declarer_file, target_file)` edges from external `mod <ident>;` items
+/// (non-`#[cfg(test)]`). Used by reachability gates (`graph.no_unreachable`) and read-only orphan
+/// radar without emitting `ImportEdge`s (which would create false cycles with `super::`).
+pub fn collect_declared_mod_edges(
     files: &[FileSnapshot],
     parsed_files: &[ParsedFile],
-) -> BTreeSet<String> {
+) -> Vec<(String, String)> {
     let scanned: HashSet<String> = files
         .iter()
         .map(|f| normalize_rel_path(&f.rel_path))
@@ -432,7 +433,7 @@ pub fn collect_declared_mod_files(
         .iter()
         .map(|f| (f.rel_path.as_str(), f.content.as_str()))
         .collect();
-    let mut targets = BTreeSet::new();
+    let mut edges = Vec::new();
     for pf in parsed_files {
         if pf.language != Language::Rust {
             continue;
@@ -442,9 +443,26 @@ pub fn collect_declared_mod_files(
         };
         let norm = normalize_rel_path(&pf.rel_path);
         let base_dir = rust_mod_base_dir(&norm);
+        let mut targets = BTreeSet::new();
         collect_mod_items(pf.tree.root_node(), src, &base_dir, &scanned, &mut targets);
+        for target in targets {
+            if target != norm {
+                edges.push((norm.clone(), target));
+            }
+        }
     }
-    targets
+    edges
+}
+
+/// Collect Rust source files declared via external `mod <ident>;` items (non-`#[cfg(test)]`).
+pub fn collect_declared_mod_files(
+    files: &[FileSnapshot],
+    parsed_files: &[ParsedFile],
+) -> BTreeSet<String> {
+    collect_declared_mod_edges(files, parsed_files)
+        .into_iter()
+        .map(|(_, target)| target)
+        .collect()
 }
 
 fn rust_mod_base_dir(norm_rel: &str) -> String {

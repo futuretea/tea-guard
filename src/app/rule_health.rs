@@ -29,6 +29,7 @@ fn is_rule_disabled(cfg: &EffectiveConfig, engine: EngineKind, rule_id: &str) ->
 pub(super) fn collect_empty_rule_diagnostics(
     cfg: &EffectiveConfig,
     file_paths: &[String],
+    asset_paths: &[String],
 ) -> Vec<Diagnostic> {
     let severity = match cfg.governance.on_empty_rule {
         EmptyRuleAction::Off => return Vec::new(),
@@ -37,7 +38,11 @@ pub(super) fn collect_empty_rule_diagnostics(
     };
 
     let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
-    let raw_matches = super::report::collect_all_rule_matches(cfg, file_paths);
+    let mut raw_matches = super::report::collect_all_rule_matches(cfg, file_paths);
+    raw_matches.extend(crate::engine::size::collect_asset_rule_matches(
+        &cfg.size,
+        asset_paths,
+    ));
 
     // Aggregate across all globs of each rule so multi-glob rules (e.g. `["**/*.ts", "**/*.tsx"]`)
     // only fire when the entire rule matches 0 files.

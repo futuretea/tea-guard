@@ -428,6 +428,14 @@ pub struct ClassArtifact {
     pub modified_ms: Option<u128>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetFileMeta {
+    pub rel_path: String,
+    pub bytes: u64,
+    pub base_bytes: Option<u64>,
+    pub changed_in_diff: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceFileMeta {
     pub file: String,

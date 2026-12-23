@@ -273,9 +273,55 @@ fn compute_orphans(cfg: &RadarConfig, input: &RadarInput) -> (usize, Vec<OrphanE
     if input.source_files.is_empty() {
         return (0, Vec::new());
     }
+    let (referenced_files, referenced_pkgs) = collect_referenced_targets(input);
+    let referenced_header_stems: HashSet<String> = referenced_files
+        .iter()
+        .filter_map(|p| c_cpp_header_stem(p))
+        .collect();
+    let user_excludes = compile_orphan_excludes(&cfg.orphan_exclude);
+    let dead_islands = collect_dead_islands(
+        input,
+        &user_excludes,
+        &referenced_pkgs,
+        &referenced_header_stems,
+    );
+
+    let mut orphans: Vec<OrphanEntry> = input
+        .source_files
+        .iter()
+        .filter_map(|sf| {
+            let norm = normalize_rel_path(&sf.file);
+            if !input.file_in_scope(&norm)
+                || is_builtin_entrypoint(&norm, &sf.language, &input.go_main_files, &input.entrypoint_files)
+                || user_excludes.is_match(norm.as_str())
+            {
+                return None;
+            }
+            let is_orphan = dead_islands.contains(&norm)
+                || !is_referenced_source(
+                    &norm,
+                    &sf.language,
+                    &referenced_files,
+                    &referenced_pkgs,
+                    &referenced_header_stems,
+                );
+            is_orphan.then_some(OrphanEntry {
+                file: norm,
+                loc: sf.loc,
+                language: sf.language.clone(),
+            })
+        })
+        .collect();
+
+    orphans.sort_by(|a, b| b.loc.cmp(&a.loc).then_with(|| a.file.cmp(&b.file)));
+    let total = orphans.len();
+    orphans.truncate(cfg.top_orphans);
+    (total, orphans)
+}
+
+fn collect_referenced_targets(input: &RadarInput) -> (HashSet<String>, HashSet<String>) {
     let mut referenced_files: HashSet<String> = input.rust_mod_targets.iter().cloned().collect();
     let mut referenced_pkgs: HashSet<String> = HashSet::new();
-
     for edge in &input.import_edges {
         let from = normalize_rel_path(&edge.from_file);
         match &edge.target {
@@ -295,42 +341,53 @@ fn compute_orphans(cfg: &RadarConfig, input: &RadarInput) -> (usize, Vec<OrphanE
             ImportTarget::External(_) => {}
         }
     }
+    (referenced_files, referenced_pkgs)
+}
 
-    let referenced_header_stems: HashSet<String> = referenced_files
-        .iter()
-        .filter_map(|p| c_cpp_header_stem(p))
-        .collect();
-    let user_excludes = compile_orphan_excludes(&cfg.orphan_exclude);
-    let mut orphans: Vec<OrphanEntry> = input
-        .source_files
-        .iter()
-        .filter_map(|sf| {
-            let norm = normalize_rel_path(&sf.file);
-            if !input.file_in_scope(&norm)
-                || is_builtin_entrypoint(&norm, &sf.language, &input.go_main_files, &input.entrypoint_files)
-                || user_excludes.is_match(norm.as_str())
-                || is_referenced_source(
-                    &norm,
-                    &sf.language,
-                    &referenced_files,
-                    &referenced_pkgs,
-                    &referenced_header_stems,
-                )
-            {
-                return None;
-            }
-            Some(OrphanEntry {
-                file: norm,
-                loc: sf.loc,
-                language: sf.language.clone(),
-            })
-        })
-        .collect();
+fn collect_dead_islands(
+    input: &RadarInput,
+    user_excludes: &GlobSet,
+    referenced_pkgs: &HashSet<String>,
+    referenced_header_stems: &HashSet<String>,
+) -> HashSet<String> {
+    let mut non_entry_candidates: Vec<String> = Vec::new();
+    let mut externally_live: HashSet<String> = HashSet::new();
+    let mut has_known_entrypoint = false;
+    for sf in &input.source_files {
+        let norm = normalize_rel_path(&sf.file);
+        let is_entry = is_builtin_entrypoint(&norm, &sf.language, &input.go_main_files, &input.entrypoint_files)
+            || user_excludes.is_match(norm.as_str());
+        if is_entry {
+            has_known_entrypoint = true;
+            continue;
+        }
+        if is_externally_referenced(
+            &norm,
+            &sf.language,
+            &input.rust_mod_targets,
+            referenced_pkgs,
+            referenced_header_stems,
+        ) {
+            externally_live.insert(norm.clone());
+        }
+        non_entry_candidates.push(norm);
+    }
+    if has_known_entrypoint {
+        topology::find_dead_island_files(&non_entry_candidates, &input.import_edges, &externally_live)
+    } else {
+        HashSet::new()
+    }
+}
 
-    orphans.sort_by(|a, b| b.loc.cmp(&a.loc).then_with(|| a.file.cmp(&b.file)));
-    let total = orphans.len();
-    orphans.truncate(cfg.top_orphans);
-    (total, orphans)
+fn is_externally_referenced(
+    norm: &str,
+    lang: &str,
+    rust_mod_targets: &BTreeSet<String>,
+    referenced_pkgs: &HashSet<String>,
+    referenced_header_stems: &HashSet<String>,
+) -> bool {
+    rust_mod_targets.contains(norm)
+        || is_referenced_source(norm, lang, &HashSet::new(), referenced_pkgs, referenced_header_stems)
 }
 
 fn is_referenced_source(

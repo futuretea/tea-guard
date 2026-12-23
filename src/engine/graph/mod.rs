@@ -2,6 +2,9 @@ mod cycles;
 mod forbid;
 #[cfg(test)]
 mod tests;
+mod unreachable;
+
+pub use unreachable::run_unreachable;
 
 use crate::config::{GraphConfig, LayerDef, LayerStack};
 use crate::model::{
@@ -47,6 +50,9 @@ pub fn collect_rule_matches(cfg: &GraphConfig, files: &[String]) -> Vec<RuleMatc
     }
     for r in &cfg.forbid_imports {
         add_rule_matches(&mut out, &format!("graph/forbid/{}", r.name), &r.from, None, &r.except_from, files);
+    }
+    for r in &cfg.no_unreachable {
+        add_rule_matches(&mut out, &format!("graph/no-unreachable/{}", r.name), &r.scope, None, &r.exclude, files);
     }
     out
 }

@@ -1,4 +1,6 @@
-use crate::config::CoChangeRule;
+mod template;
+
+use crate::config::{co_change_pattern_to_glob, extract_co_change_placeholders, CoChangeRule};
 use crate::model::{
     normalize_rel_path, sort_diagnostics, AppError, Diagnostic, DiffBaseline, EngineKind,
     FileSnapshot, RuleMatchCount,
@@ -6,6 +8,7 @@ use crate::model::{
 use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
+use template::{compile_when_template, expand_require_template, match_first_when};
 
 pub fn run_co_change(
     rules: &[CoChangeRule],
@@ -52,7 +55,8 @@ pub fn collect_rule_matches(rules: &[CoChangeRule], file_paths: &[String]) -> Ve
         let exclude = compile_glob_set(&rule.exclude, &rule.id, "exclude")
             .unwrap_or_else(|_| GlobSet::empty());
         for pat in &rule.when {
-            let matched_files = count_matches(pat, &norm, Some(&exclude));
+            let glob_pat = co_change_pattern_to_glob(pat);
+            let matched_files = count_matches(&glob_pat, &norm, Some(&exclude));
             out.push(RuleMatchCount {
                 rule_id: rule_id.clone(),
                 engine: EngineKind::CoChange,
@@ -61,7 +65,8 @@ pub fn collect_rule_matches(rules: &[CoChangeRule], file_paths: &[String]) -> Ve
             });
         }
         for pat in &rule.require {
-            let matched_files = count_matches(pat, &norm, None);
+            let glob_pat = co_change_pattern_to_glob(pat);
+            let matched_files = count_matches(&glob_pat, &norm, None);
             out.push(RuleMatchCount {
                 rule_id: rule_id.clone(),
                 engine: EngineKind::CoChange,
@@ -80,7 +85,6 @@ fn eval_rule(
     base: &DiffBaseline,
     out: &mut Vec<Diagnostic>,
 ) -> Result<(), AppError> {
-    let when_set = compile_glob_set(&rule.when, &rule.id, "when")?;
     let exclude_set = compile_glob_set(&rule.exclude, &rule.id, "exclude")?;
     let matcher = rule
         .when_matching
@@ -92,7 +96,20 @@ fn eval_rule(
         })
         .transpose()?;
 
-    let triggers = find_trigger_files(touched, &when_set, &exclude_set, matcher.as_ref(), file_map, base);
+    let is_parameterized = rule
+        .require
+        .iter()
+        .any(|p| !extract_co_change_placeholders(p).unwrap_or_default().is_empty());
+    if is_parameterized {
+        return eval_parameterized_rule(
+            rule, touched, &exclude_set, matcher.as_ref(), file_map, base, out,
+        );
+    }
+
+    let when_globs: Vec<String> = rule.when.iter().map(|p| co_change_pattern_to_glob(p)).collect();
+    let when_set = compile_glob_set(&when_globs, &rule.id, "when")?;
+    let triggers =
+        find_trigger_files(touched, &when_set, &exclude_set, matcher.as_ref(), file_map, base);
     let Some(first_trigger) = triggers.first() else {
         return Ok(());
     };
@@ -107,21 +124,85 @@ fn eval_rule(
     if missing.is_empty() {
         return Ok(());
     }
+    emit_co_change_diag(
+        rule,
+        first_trigger,
+        &missing,
+        triggers.iter().map(|s| (*s).clone()).collect(),
+        out,
+    );
+    Ok(())
+}
 
+#[allow(clippy::too_many_arguments)]
+fn eval_parameterized_rule(
+    rule: &CoChangeRule,
+    touched: &[String],
+    exclude_set: &GlobSet,
+    when_matching: Option<&Regex>,
+    file_map: &HashMap<String, &FileSnapshot>,
+    base: &DiffBaseline,
+    out: &mut Vec<Diagnostic>,
+) -> Result<(), AppError> {
+    let when_regexes: Vec<Regex> = rule
+        .when
+        .iter()
+        .map(|p| compile_when_template(p, &rule.id))
+        .collect::<Result<_, _>>()?;
+
+    for path in touched {
+        if exclude_set.is_match(path.as_str())
+            || !matches_diff_content(path, when_matching, file_map, base)
+        {
+            continue;
+        }
+        let Some(captures) = match_first_when(&when_regexes, path) else {
+            continue;
+        };
+        let expanded: Vec<(String, String)> = rule
+            .require
+            .iter()
+            .map(|req| expand_require_template(req, &captures))
+            .collect();
+        let req_matchers: Vec<(&str, GlobMatcher)> = expanded
+            .iter()
+            .map(|(display, glob_pat)| {
+                compile_glob(glob_pat, &rule.id, "require").map(|m| (display.as_str(), m))
+            })
+            .collect::<Result<_, _>>()?;
+        let missing = find_missing_requirements(&req_matchers, touched, rule.require_all);
+        if !missing.is_empty() {
+            emit_co_change_diag(rule, path, &missing, vec![path.clone()], out);
+        }
+    }
+    Ok(())
+}
+
+fn emit_co_change_diag(
+    rule: &CoChangeRule,
+    anchor: &str,
+    missing: &[&str],
+    related: Vec<String>,
+    out: &mut Vec<Diagnostic>,
+) {
     let detail = if rule.require_all {
         format!("{} (missing co-change for: {})", rule.message, missing.join(", "))
     } else {
-        format!("{} (expected change matching one of: {})", rule.message, missing.join(", "))
+        format!(
+            "{} (expected change matching one of: {})",
+            rule.message,
+            missing.join(", ")
+        )
     };
     let mut diag = Diagnostic::new(
         format_rule_id(&rule.id),
         EngineKind::CoChange,
         rule.severity,
-        first_trigger.as_str(),
+        anchor,
         1,
         detail,
     )
-    .with_related_files(triggers.iter().map(|s| (*s).clone()).collect());
+    .with_related_files(related);
     if let Some(why) = &rule.why {
         diag = diag.with_why(why);
     }
@@ -129,7 +210,31 @@ fn eval_rule(
         diag = diag.with_hint(hint);
     }
     out.push(diag);
-    Ok(())
+}
+
+fn matches_diff_content(
+    path: &str,
+    when_matching: Option<&Regex>,
+    file_map: &HashMap<String, &FileSnapshot>,
+    base: &DiffBaseline,
+) -> bool {
+    let Some(re) = when_matching else {
+        return true;
+    };
+    if base
+        .deleted_lines
+        .get(path)
+        .is_some_and(|lines| lines.iter().any(|l| re.is_match(l)))
+    {
+        return true;
+    }
+    let Some(snap) = file_map.get(path) else {
+        return false;
+    };
+    snap.content
+        .lines()
+        .enumerate()
+        .any(|(idx, text)| base.is_line_changed(path, idx + 1) && re.is_match(text))
 }
 
 fn find_trigger_files<'a>(
@@ -143,25 +248,9 @@ fn find_trigger_files<'a>(
     touched
         .iter()
         .filter(|path| {
-            if !when_set.is_match(path.as_str()) || exclude_set.is_match(path.as_str()) {
-                return false;
-            }
-            let Some(re) = when_matching else {
-                return true;
-            };
-            let removed_hit = base
-                .deleted_lines
-                .get(path.as_str())
-                .is_some_and(|lines| lines.iter().any(|l| re.is_match(l)));
-            if removed_hit {
-                return true;
-            }
-            let Some(snap) = file_map.get(path.as_str()) else {
-                return false;
-            };
-            snap.content.lines().enumerate().any(|(idx, text)| {
-                base.is_line_changed(path.as_str(), idx + 1) && re.is_match(text)
-            })
+            when_set.is_match(path.as_str())
+                && !exclude_set.is_match(path.as_str())
+                && matches_diff_content(path.as_str(), when_matching, file_map, base)
         })
         .collect()
 }
@@ -198,9 +287,12 @@ fn format_rule_id(id: &str) -> String {
 fn compile_glob(pat: &str, rule_id: &str, field: &str) -> Result<GlobMatcher, AppError> {
     GlobBuilder::new(pat)
         .literal_separator(true)
+        .backslash_escape(true)
         .build()
         .map(|g| g.compile_matcher())
-        .map_err(|e| AppError::Config(format!("invalid glob '{pat}' in co_change '{rule_id}'.{field}: {e}")))
+        .map_err(|e| {
+            AppError::Config(format!("invalid glob '{pat}' in co_change '{rule_id}'.{field}: {e}"))
+        })
 }
 
 fn compile_glob_set(patterns: &[String], rule_id: &str, field: &str) -> Result<GlobSet, AppError> {
@@ -209,14 +301,18 @@ fn compile_glob_set(patterns: &[String], rule_id: &str, field: &str) -> Result<G
         b.add(
             GlobBuilder::new(pat)
                 .literal_separator(true)
+                .backslash_escape(true)
                 .build()
                 .map_err(|e| {
-                    AppError::Config(format!("invalid glob '{pat}' in co_change '{rule_id}'.{field}: {e}"))
+                    AppError::Config(format!(
+                        "invalid glob '{pat}' in co_change '{rule_id}'.{field}: {e}"
+                    ))
                 })?,
         );
     }
-    b.build()
-        .map_err(|e| AppError::Config(format!("failed to build globs for co_change '{rule_id}'.{field}: {e}")))
+    b.build().map_err(|e| {
+        AppError::Config(format!("failed to build globs for co_change '{rule_id}'.{field}: {e}"))
+    })
 }
 
 fn count_matches(pat: &str, norm: &[String], exclude: Option<&GlobSet>) -> usize {
@@ -241,7 +337,13 @@ mod tests {
     use super::*;
     use crate::model::{LineRange, Severity};
 
-    fn make_rule(id: &str, when: &[&str], when_matching: Option<&str>, require: &[&str], require_all: bool) -> CoChangeRule {
+    fn make_rule(
+        id: &str,
+        when: &[&str],
+        when_matching: Option<&str>,
+        require: &[&str],
+        require_all: bool,
+    ) -> CoChangeRule {
         CoChangeRule {
             id: id.into(),
             when: when.iter().map(|s| (*s).into()).collect(),
@@ -275,14 +377,13 @@ mod tests {
         let rules = vec![version_rule, docs_rule];
         let files = vec![FileSnapshot {
             rel_path: "Cargo.toml".into(),
-            content: "[package]\nname = \"x\"\nversion = \"0.4.0\"\n[dependencies]\nfoo = \"1\"\n".into(),
+            content: "[package]\nname = \"x\"\nversion = \"0.4.0\"\n[dependencies]\nfoo = \"1\"\n"
+                .into(),
             line_count: 5,
         }];
 
-        // 1. --all mode (baseline = None) emits 0 diagnostics
         assert!(run_co_change(&rules, &files, None).unwrap().is_empty());
 
-        // 2. Editing line 5 (dependency) does NOT trigger version-sync
         let mut base_dep = DiffBaseline::default();
         base_dep.changed_files.insert("Cargo.toml".into());
         base_dep
@@ -290,7 +391,6 @@ mod tests {
             .insert("Cargo.toml".into(), vec![LineRange { start: 5, end: 5 }]);
         assert!(run_co_change(&rules, &files, Some(&base_dep)).unwrap().is_empty());
 
-        // 3. Editing line 3 (version) WITHOUT package.json fails; deleting doc with only 1 of 2 require_all fails
         let mut base_ver = DiffBaseline::default();
         base_ver.changed_files.insert("Cargo.toml".into());
         base_ver
@@ -305,12 +405,10 @@ mod tests {
         assert_eq!(diags[1].rule_id, "co-change/docs-index");
         assert!(diags[1].message.contains("site/llms.txt"));
 
-        // 4. Updating both required targets clears all diagnostics
         base_ver.changed_files.insert("npm/pkg/package.json".into());
         base_ver.changed_files.insert("site/llms.txt".into());
         assert!(run_co_change(&rules, &files, Some(&base_ver)).unwrap().is_empty());
 
-        // 5. collect_rule_matches counts when + require globs for zombie detection
         let repo_paths = vec!["Cargo.toml".into(), "site/docs-index.sums".into()];
         let counts = collect_rule_matches(&rules, &repo_paths);
         assert_eq!(counts.iter().find(|c| c.glob == "Cargo.toml").unwrap().matched_files, 1);

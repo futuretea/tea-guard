@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod classfiles;
 pub mod git;
 

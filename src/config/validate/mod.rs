@@ -94,6 +94,47 @@ pub(crate) fn validate_size(size: &SizeConfig) -> Result<(), AppError> {
             ov.max_cyclomatic.unwrap_or(size.max_cyclomatic),
         )?;
     }
+    validate_asset_budgets(&size.asset_budgets)?;
+    Ok(())
+}
+
+fn validate_asset_budgets(rules: &[crate::config::schema::AssetBudgetRule]) -> Result<(), AppError> {
+    let mut seen = HashSet::new();
+    for (i, rule) in rules.iter().enumerate() {
+        if rule.name.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`size.asset_budgets[{i}].name` must not be empty"
+            )));
+        }
+        if !seen.insert(rule.name.as_str()) {
+            return Err(AppError::Config(format!(
+                "duplicate `size.asset_budgets` rule name '{}'",
+                rule.name
+            )));
+        }
+        if rule.paths.is_empty() {
+            return Err(AppError::Config(format!(
+                "`size.asset_budgets[{i}].paths` (name '{}') must not be empty",
+                rule.name
+            )));
+        }
+        validate_globs(&format!("size.asset_budgets[{i}].paths"), &rule.paths)?;
+        validate_globs(&format!("size.asset_budgets[{i}].exclude"), &rule.exclude)?;
+        if rule.max_bytes == 0 {
+            return Err(AppError::Config(format!(
+                "`size.asset_budgets[{i}].max_bytes` (name '{}') must be > 0",
+                rule.name
+            )));
+        }
+        if let Some(w) = rule.warn_bytes {
+            if w == 0 || w >= rule.max_bytes {
+                return Err(AppError::Config(format!(
+                    "`size.asset_budgets[{i}].warn_bytes` ({w}) must be > 0 and < `max_bytes` ({})",
+                    rule.max_bytes
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -210,9 +251,8 @@ pub(crate) fn validate_co_change(rules: &[CoChangeRule]) -> Result<(), AppError>
                 rule.id
             )));
         }
-        validate_globs(&format!("co_change[{i}].when"), &rule.when)?;
         validate_globs(&format!("co_change[{i}].exclude"), &rule.exclude)?;
-        validate_globs(&format!("co_change[{i}].require"), &rule.require)?;
+        validate_co_change_templates(i, rule)?;
         if let Some(ref re) = rule.when_matching {
             if re.is_empty() {
                 return Err(AppError::Config(format!(
@@ -227,6 +267,41 @@ pub(crate) fn validate_co_change(rules: &[CoChangeRule]) -> Result<(), AppError>
                 ))
             })?;
         }
+    }
+    Ok(())
+}
+
+fn validate_co_change_templates(i: usize, rule: &CoChangeRule) -> Result<(), AppError> {
+    use crate::config::schema::{co_change_pattern_to_glob, extract_co_change_placeholders};
+    let mut when_vars_per_pat: Vec<HashSet<String>> = Vec::with_capacity(rule.when.len());
+    for (j, pat) in rule.when.iter().enumerate() {
+        let vars = extract_co_change_placeholders(pat).map_err(|e| {
+            AppError::Config(format!("invalid placeholder in `co_change[{i}].when[{j}]` ('{pat}'): {e}"))
+        })?;
+        let mut seen = HashSet::new();
+        for (name, _) in vars {
+            if !seen.insert(name.clone()) {
+                return Err(AppError::Config(format!(
+                    "duplicate placeholder '{{{name}}}' in `co_change[{i}].when[{j}]` ('{pat}')"
+                )));
+            }
+        }
+        validate_glob(&format!("co_change[{i}].when[{j}]"), &co_change_pattern_to_glob(pat))?;
+        when_vars_per_pat.push(seen);
+    }
+    for (j, pat) in rule.require.iter().enumerate() {
+        let vars = extract_co_change_placeholders(pat).map_err(|e| {
+            AppError::Config(format!("invalid placeholder in `co_change[{i}].require[{j}]` ('{pat}'): {e}"))
+        })?;
+        for (name, _) in &vars {
+            if !when_vars_per_pat.iter().all(|set| set.contains(name)) {
+                return Err(AppError::Config(format!(
+                    "placeholder '{{{name}}}' in `co_change[{i}].require[{j}]` (id '{}') must be captured by every `when` pattern",
+                    rule.id
+                )));
+            }
+        }
+        validate_glob(&format!("co_change[{i}].require[{j}]"), &co_change_pattern_to_glob(pat))?;
     }
     Ok(())
 }

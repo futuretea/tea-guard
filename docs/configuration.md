@@ -160,6 +160,7 @@ Cross-language static import graph enforcement. Single `*` does **not** cross `/
 - `isolate`: list of `{ name, pattern, exclude, allow_shared, why }`. Use `src/features/*/**` (not `src/features/*`) so nested files match sibling isolation.
 - `no_cycles`: list of `{ name, paths, exclude, granularity: file | dir }`.
 - `forbid_imports`: list of `{ name, from, except_from, to, symbols, ignore_type_only, transitive, severity, why, hint }`.
+- `no_unreachable`: list of `{ name, scope, exclude, entrypoints, ignore_test_importers (default true), severity, why, hint }`. Enforces reachability from outside `scope` and declared `entrypoints` (catching isolated files, mutually-importing dead islands, and test-only modules when `ignore_test_importers: true`).
 
 ```yaml
 graph:
@@ -250,6 +251,8 @@ docs:
 Diff-mode cross-file synchronization contracts. Triggers when matching files change or are deleted.
 
 Fields: `id`, `when`, `exclude`, `when_matching` (optional regex over added/modified/removed diff lines), `require`, `require_all` (default `false` — require any one vs all patterns), `severity`, `message`, `why`, `hint`.
+
+- Supports per-file parameterized pairing using `{name}` (single-segment capture) and `{**name}` (zero-or-more directory segments capture) in `when` and `require` while keeping standard `{a,b}` glob alternations intact (for example, `when: ["docs/{**dir}/{stem}.mdx"]` → `require: ["docs/{**dir}/{stem}.zh.mdx"]`).
 
 ```yaml
 co_change:
@@ -372,6 +375,7 @@ Diff-aware four-state ratchet with optional dual warning/error thresholds (`0 < 
 | `exclude_tests` | `false` | Exclude detected test files from size checks. |
 | `exclude` | `[]` | Additional globs excluded from size checks. |
 | `overrides` | `[]` | Per-path threshold overrides (`{ paths, warn_*, max_*, legacy_* }`). |
+| `asset_budgets` | `[]` | Diff-aware byte size ratchets for binary/static assets (`{ name, paths, exclude, max_bytes, warn_bytes, severity, why, hint }`). In `--diff` mode, shrinking an already-oversized asset passes while adding or growing past `max_bytes` fails. |
 
 ### `pattern`
 

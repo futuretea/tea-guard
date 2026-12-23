@@ -208,6 +208,22 @@ fn run_contract_engines(
     Ok((diags, class_out.warnings))
 }
 
+pub(super) fn run_asset_budget_checks(
+    repo_root: &Path,
+    cfg: &EffectiveConfig,
+    base_ref: Option<&str>,
+) -> Result<(Vec<Diagnostic>, Vec<String>), AppError> {
+    if !cfg.size.enabled || cfg.size.asset_budgets.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let assets = fs::assets::scan_asset_files(
+        repo_root, &cfg.exclude, &cfg.size.asset_budgets, base_ref,
+    )?;
+    let paths: Vec<String> = assets.iter().map(|a| a.rel_path.clone()).collect();
+    let diags = size::run_asset_budgets(&cfg.size, &assets, base_ref.is_some())?;
+    Ok((diags, paths))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_check_engines(
     repo_root: &Path,
@@ -215,6 +231,7 @@ fn run_check_engines(
     files: &[crate::model::FileSnapshot],
     parsed_map: &HashMap<&str, &ParsedFile>,
     all_edges: &[ImportEdge],
+    rust_mod_edges: &[(String, String)],
     baseline: Option<&DiffBaseline>,
     plugin_ctx: &plugin::PluginRunContext<'_>,
     class_artifacts: &[ClassArtifact],
@@ -224,17 +241,20 @@ fn run_check_engines(
     let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
     let changed_set = baseline.map(|b| &b.changed_files);
     let class_ctx = class::ClassRunContext {
-        files,
-        class_artifacts,
-        source_mtimes,
-        baseline,
-        config_file,
-        strict_bytecode,
+        files, class_artifacts, source_mtimes, baseline, config_file, strict_bytecode,
     };
+    let parsed_sources: Vec<String> = parsed_map.keys().map(|k| (*k).to_string()).collect();
     let ((graph_res, size_res), (pattern_res, (contract_res, plugin_res))) = rayon::join(
         || {
             rayon::join(
-                || graph::run_graph(&cfg.graph, all_edges, changed_set),
+                || {
+                    let mut d = graph::run_graph(&cfg.graph, all_edges, changed_set)?;
+                    d.extend(graph::run_unreachable(
+                        &cfg.graph, &parsed_sources, all_edges, rust_mod_edges,
+                    )?);
+                    sort_diagnostics(&mut d);
+                    Ok::<Vec<Diagnostic>, AppError>(d)
+                },
                 || size::run_size(&cfg.size, files, parsed_map, baseline),
             )
         },
@@ -243,11 +263,7 @@ fn run_check_engines(
                 || pattern::run_pattern(&cfg.pattern, files, parsed_map, baseline),
                 || {
                     rayon::join(
-                        || {
-                            run_contract_engines(
-                                repo_root, cfg, files, baseline, &class_ctx, config_file,
-                            )
-                        },
+                        || run_contract_engines(repo_root, cfg, files, baseline, &class_ctx, config_file),
                         || plugin::run_plugins(&cfg.plugins, plugin_ctx),
                     )
                 },
@@ -258,6 +274,9 @@ fn run_check_engines(
     let mut raw_diags = Vec::new();
     raw_diags.extend(graph_res?);
     raw_diags.extend(size_res?);
+    let (asset_diags, asset_paths) =
+        run_asset_budget_checks(repo_root, cfg, baseline.map(|b| b.base_ref.as_str()))?;
+    raw_diags.extend(asset_diags);
     let pattern_out = pattern_res?;
     raw_diags.extend(pattern_out.diagnostics);
     let (contract_diags, class_warnings) = contract_res?;
@@ -265,12 +284,8 @@ fn run_check_engines(
     raw_diags.extend(plugin_res?);
     raw_diags.extend(check_primitive_entries(cfg, files));
     let file_paths: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
-    raw_diags.extend(rule_health::collect_empty_rule_diagnostics(cfg, &file_paths));
-    Ok(CheckEnginesOutput {
-        raw_diags,
-        ignores: pattern_out.ignores,
-        warnings: class_warnings,
-    })
+    raw_diags.extend(rule_health::collect_empty_rule_diagnostics(cfg, &file_paths, &asset_paths));
+    Ok(CheckEnginesOutput { raw_diags, ignores: pattern_out.ignores, warnings: class_warnings })
 }
 
 pub(super) fn check_primitive_entries(
@@ -440,6 +455,7 @@ fn cmd_check(
         .map(|p| (p.rel_path.as_str(), p))
         .collect();
     let (all_edges, unresolved) = collect_edges_and_unresolved(&parsed_files, scope.as_ref());
+    let rust_mod_edges = lang::rust::collect_declared_mod_edges(&files, &parsed_files);
 
     let plugin_files: Vec<String> = match &baseline {
         Some(b) => b.changed_files.iter().cloned().collect(),
@@ -462,16 +478,9 @@ fn cmd_check(
 
     let class_inputs = load_class_inputs(repo_root, &cfg, &files)?;
     let engines_out = run_check_engines(
-        repo_root,
-        &cfg,
-        &files,
-        &parsed_map,
-        &all_edges,
-        baseline.as_ref(),
-        &plugin_ctx,
-        &class_inputs.artifacts,
-        &class_inputs.source_mtimes,
-        class_inputs.strict_bytecode,
+        repo_root, &cfg, &files, &parsed_map, &all_edges, &rust_mod_edges,
+        baseline.as_ref(), &plugin_ctx, &class_inputs.artifacts,
+        &class_inputs.source_mtimes, class_inputs.strict_bytecode,
     )?;
     warnings.extend(engines_out.warnings);
     let (after_inline, inline_suppressed) =

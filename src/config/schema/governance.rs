@@ -132,18 +132,15 @@ impl LockedConfig {
     }
 }
 
-/// Returns true if `rule_id` is covered by `locked.rules` (exact match, engine prefix,
-/// or parent graph stack prefix).
+/// Returns true if `rule_id` is covered by `locked.rules` (exact match or `/`-bounded
+/// rule/engine prefix such as `sql`, `graph/layer/<stack>`, `graph/no-unreachable`,
+/// or `size/asset-budget`).
 pub fn is_rule_locked(locked: &LockedConfig, rule_id: &str) -> bool {
-    let engine_prefix = rule_id.split('/').next().unwrap_or("");
-    let graph_stack = rule_id
-        .strip_prefix("graph/layer/")
-        .and_then(|rest| rest.split_once('/'))
-        .map(|(stack, _)| format!("graph/layer/{stack}"));
     locked.rules.iter().any(|r| {
         r == rule_id
-            || (!engine_prefix.is_empty() && r == engine_prefix)
-            || graph_stack.as_deref() == Some(r.as_str())
+            || rule_id
+                .strip_prefix(r.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
     })
 }
 

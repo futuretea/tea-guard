@@ -63,12 +63,14 @@ pub(super) fn cmd_report(
         args,
     )?;
     let raw_static_diags = if !input.ignores.is_empty() || args.format == ReportFormat::Html {
+        let rust_mod_edges = lang::rust::collect_declared_mod_edges(&files, &parsed_files);
         collect_static_report_diagnostics(
             repo_root,
             &cfg,
             &files,
             &parsed_map,
             &input.import_edges,
+            &rust_mod_edges,
         )?
     } else {
         Vec::new()
@@ -125,7 +127,15 @@ fn build_radar_input(
     let mut extra_warnings = Vec::new();
     let baseline_summary =
         load_report_baseline_summary(repo_root, cfg, scope, &mut extra_warnings)?;
-    let rule_matches = collect_all_rule_matches(cfg, &file_paths);
+    let mut rule_matches = collect_all_rule_matches(cfg, &file_paths);
+    if cfg.size.enabled && !cfg.size.asset_budgets.is_empty() {
+        if let Ok(assets) =
+            fs::assets::scan_asset_files(repo_root, &cfg.exclude, &cfg.size.asset_budgets, None)
+        {
+            let asset_paths: Vec<String> = assets.iter().map(|a| a.rel_path.clone()).collect();
+            rule_matches.extend(size::collect_asset_rule_matches(&cfg.size, &asset_paths));
+        }
+    }
     let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(files, parsed_map);
     let (unresolved, all_edges, source_files, go_main_files, entrypoint_files) =
         collect_parsed_radar_data(files, parsed_files);
@@ -307,13 +317,30 @@ fn collect_static_report_diagnostics(
     files: &[crate::model::FileSnapshot],
     parsed_map: &HashMap<&str, &ParsedFile>,
     all_edges: &[ImportEdge],
+    rust_mod_edges: &[(String, String)],
 ) -> Result<Vec<Diagnostic>, AppError> {
     let mut raw_diags = Vec::new();
+    let parsed_sources: Vec<String> = parsed_map.keys().map(|k| (*k).to_string()).collect();
     if let Ok(d) = graph::run_graph(&cfg.graph, all_edges, None) {
+        raw_diags.extend(d);
+    }
+    if let Ok(d) = graph::run_unreachable(&cfg.graph, &parsed_sources, all_edges, rust_mod_edges) {
         raw_diags.extend(d);
     }
     if let Ok(d) = size::run_size(&cfg.size, files, parsed_map, None) {
         raw_diags.extend(d);
+    }
+    if cfg.size.enabled && !cfg.size.asset_budgets.is_empty() {
+        if let Ok(assets) = crate::fs::assets::scan_asset_files(
+            repo_root,
+            &cfg.exclude,
+            &cfg.size.asset_budgets,
+            None,
+        ) {
+            if let Ok(d) = size::run_asset_budgets(&cfg.size, &assets, false) {
+                raw_diags.extend(d);
+            }
+        }
     }
     if let Ok(out) = pattern::run_pattern(&cfg.pattern, files, parsed_map, None) {
         raw_diags.extend(out.diagnostics);

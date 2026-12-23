@@ -1,3 +1,7 @@
+mod assets;
+
+pub use assets::{collect_asset_rule_matches, run_asset_budgets};
+
 use crate::config::SizeConfig;
 use crate::lang::{extract_functions_from_str, ParsedFile};
 use crate::model::{

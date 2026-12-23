@@ -307,6 +307,17 @@ fn check_graph_lock(
                 .then_some(rid)
         },
     )?;
+    check_locked_keyed_list(
+        &ancestor.graph.no_unreachable,
+        &merged.graph.no_unreachable,
+        "unreachable rule",
+        |u| &u.name,
+        |u| {
+            let rid = format!("graph/no-unreachable/{}", u.name);
+            (is_rule_locked(locked, "graph/no-unreachable") || is_rule_locked(locked, &rid))
+                .then_some(rid)
+        },
+    )?;
     if is_rule_locked(locked, "graph/no-relative-parent")
         && ancestor
             .graph

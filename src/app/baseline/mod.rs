@@ -128,6 +128,7 @@ where
     }
 
     collect_stale_entries(
+        repo_root,
         cfg,
         &norm_baseline,
         &baseline.entries,
@@ -209,8 +210,32 @@ fn index_and_validate_entries(
     (index_by_key, skip_stale_indices)
 }
 
+fn is_entry_stale(
+    repo_root: &Path,
+    canon_root: Option<&Path>,
+    existing_paths: Option<&HashSet<String>>,
+    stale_mode: BaselineStaleMode<'_>,
+    rule_id: &str,
+    norm_file: &str,
+) -> bool {
+    match stale_mode {
+        BaselineStaleMode::FullRepo | BaselineStaleMode::ScopedAll(_) => true,
+        BaselineStaleMode::DiffRepo | BaselineStaleMode::ScopedDiff(_) => {
+            existing_paths.is_some_and(|paths| {
+                if paths.contains(norm_file) {
+                    return false;
+                }
+                !(rule_id.starts_with("size/asset-budget/")
+                    && confined_disk_entry_exists(repo_root, canon_root, norm_file))
+            })
+        }
+        BaselineStaleMode::Skip => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_stale_entries(
+    repo_root: &Path,
     cfg: &BaselineConfig,
     norm_baseline: &str,
     entries: &[BaselineEntry],
@@ -224,11 +249,12 @@ fn collect_stale_entries(
     if matches!(stale_mode, BaselineStaleMode::Skip) {
         return;
     }
-    let existing_paths = match stale_mode {
-        BaselineStaleMode::FullRepo | BaselineStaleMode::ScopedAll(_) | BaselineStaleMode::Skip => None,
-        BaselineStaleMode::DiffRepo | BaselineStaleMode::ScopedDiff(_) => {
-            Some(build_existing_paths(files, config_file))
-        }
+    let (existing_paths, canon_root) = match stale_mode {
+        BaselineStaleMode::DiffRepo | BaselineStaleMode::ScopedDiff(_) => (
+            Some(build_existing_paths(files, config_file)),
+            std::fs::canonicalize(repo_root).ok(),
+        ),
+        _ => (None, None),
     };
     for (idx, entry) in entries.iter().enumerate() {
         if duplicate_indices.contains(&idx) || matched_indices.contains(&idx) {
@@ -240,35 +266,65 @@ fn collect_stale_entries(
                 continue;
             }
         }
-        let is_stale = match stale_mode {
-            BaselineStaleMode::FullRepo | BaselineStaleMode::ScopedAll(_) => true,
-            BaselineStaleMode::DiffRepo | BaselineStaleMode::ScopedDiff(_) => existing_paths
-                .as_ref()
-                .is_some_and(|paths| !paths.contains(&norm_file)),
-            BaselineStaleMode::Skip => false,
-        };
-        if is_stale {
-            let severity = if cfg.fail_on_stale { Severity::Error } else { Severity::Warn };
-            let mut d = Diagnostic::new(
-                "meta/baseline-stale",
-                EngineKind::Meta,
-                severity,
-                norm_baseline,
-                0,
-                format!(
-                    "Stale baseline entry for '{}' on '{}' ({}) matched no diagnostic",
-                    entry.rule_id, norm_file, entry.fingerprint
-                ),
-            )
-            .with_hint(
-                "Remove this fixed entry or run `tea-guard check --prune-baseline` to prune stale baseline entries.",
-            )
-            .with_related_files(vec![norm_file.clone()]);
-            if cfg.fail_on_stale {
-                d = d.unsuppressible();
-            }
-            meta_diags.push(d);
+        if !is_entry_stale(
+            repo_root,
+            canon_root.as_deref(),
+            existing_paths.as_ref(),
+            stale_mode,
+            &entry.rule_id,
+            &norm_file,
+        ) {
+            continue;
         }
+        let severity = if cfg.fail_on_stale { Severity::Error } else { Severity::Warn };
+        let mut d = Diagnostic::new(
+            "meta/baseline-stale",
+            EngineKind::Meta,
+            severity,
+            norm_baseline,
+            0,
+            format!(
+                "Stale baseline entry for '{}' on '{}' ({}) matched no diagnostic",
+                entry.rule_id, norm_file, entry.fingerprint
+            ),
+        )
+        .with_hint(
+            "Remove this fixed entry or run `tea-guard check --prune-baseline` to prune stale baseline entries.",
+        )
+        .with_related_files(vec![norm_file.clone()]);
+        if cfg.fail_on_stale {
+            d = d.unsuppressible();
+        }
+        meta_diags.push(d);
+    }
+}
+
+fn confined_disk_entry_exists(
+    repo_root: &Path,
+    canon_root: Option<&Path>,
+    norm_file: &str,
+) -> bool {
+    let p = Path::new(norm_file);
+    if norm_file.is_empty()
+        || p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return false;
+    }
+    let candidate = repo_root.join(p);
+    if std::fs::symlink_metadata(&candidate).is_err() {
+        return false;
+    }
+    match canon_root {
+        Some(root) => std::fs::canonicalize(&candidate).is_ok_and(|c| c.starts_with(root)),
+        None => false,
     }
 }
 

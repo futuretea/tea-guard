@@ -3,10 +3,10 @@ use super::schema::governance::{RawBaselineConfig, RawGovernanceConfig};
 use super::schema::openapi::RawOpenApiConfig;
 use super::schema::sql::RawSqlConfig;
 use super::schema::{
-    CLangConfig, ClassArchRule, CoChangeRule, DocsConfig, ExtendsEntry, GoLangConfig, GraphConfig,
-    LanguagesConfig, LockedConfig, PatternConfig, PluginConfig, PrimitiveRule, PythonLangConfig,
-    RadarConfig, SizeOverride, SourceRootsLangConfig, StructureConfig, SwiftLangConfig,
-    TypeScriptLangConfig,
+    AssetBudgetRule, CLangConfig, ClassArchRule, CoChangeRule, DocsConfig, ExtendsEntry, GoLangConfig,
+    GraphConfig, LanguagesConfig, LockedConfig, PatternConfig, PluginConfig, PrimitiveRule,
+    PythonLangConfig, RadarConfig, SizeOverride, SourceRootsLangConfig, StructureConfig,
+    SwiftLangConfig, TypeScriptLangConfig,
 };
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -26,6 +26,7 @@ pub(super) struct RawSizeConfig {
     pub(super) exclude_tests: Option<bool>,
     pub(super) exclude: Option<Vec<String>>,
     pub(super) overrides: Option<Vec<SizeOverride>>,
+    pub(super) asset_budgets: Option<Vec<AssetBudgetRule>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -190,6 +191,7 @@ fn merge_graph(mut parent: GraphConfig, child: GraphConfig) -> GraphConfig {
     parent.isolate = merge_by_key(parent.isolate, child.isolate, |i| i.name.clone());
     parent.no_cycles = merge_by_key(parent.no_cycles, child.no_cycles, |c| c.name.clone());
     parent.forbid_imports = merge_by_key(parent.forbid_imports, child.forbid_imports, |f| f.name.clone());
+    parent.no_unreachable = merge_by_key(parent.no_unreachable, child.no_unreachable, |u| u.name.clone());
     parent
 }
 
@@ -197,6 +199,18 @@ fn merge_pattern(parent: PatternConfig, child: PatternConfig) -> PatternConfig {
     PatternConfig {
         presets: union_strings(parent.presets, child.presets),
         rules: merge_by_key(parent.rules, child.rules, |r| r.id.clone()),
+    }
+}
+
+fn merge_opt_vec<T, F>(parent: Option<Vec<T>>, child: Option<Vec<T>>, combine: F) -> Option<Vec<T>>
+where
+    F: FnOnce(Vec<T>, Vec<T>) -> Vec<T>,
+{
+    match (parent, child) {
+        (None, None) => None,
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (Some(a), Some(b)) => Some(combine(a, b)),
     }
 }
 
@@ -208,34 +222,23 @@ fn merge_raw_size(
         (None, None) => None,
         (Some(p), None) => Some(p),
         (None, Some(c)) => Some(c),
-        (Some(p), Some(c)) => {
-            let exclude = match (p.exclude, c.exclude) {
-                (None, None) => None,
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (Some(a), Some(b)) => Some(union_strings(a, b)),
-            };
-            let overrides = match (p.overrides, c.overrides) {
-                (None, None) => None,
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (Some(a), Some(b)) => Some(dedup_extend(a, b)),
-            };
-            Some(RawSizeConfig {
-                enabled: c.enabled.or(p.enabled),
-                warn_file_lines: c.warn_file_lines.or(p.warn_file_lines),
-                max_file_lines: c.max_file_lines.or(p.max_file_lines),
-                warn_func_lines: c.warn_func_lines.or(p.warn_func_lines),
-                max_func_lines: c.max_func_lines.or(p.max_func_lines),
-                warn_cyclomatic: c.warn_cyclomatic.or(p.warn_cyclomatic),
-                max_cyclomatic: c.max_cyclomatic.or(p.max_cyclomatic),
-                legacy_growth_limit: c.legacy_growth_limit.or(p.legacy_growth_limit),
-                legacy_func_growth_limit: c.legacy_func_growth_limit.or(p.legacy_func_growth_limit),
-                exclude_tests: c.exclude_tests.or(p.exclude_tests),
-                exclude,
-                overrides,
-            })
-        }
+        (Some(p), Some(c)) => Some(RawSizeConfig {
+            enabled: c.enabled.or(p.enabled),
+            warn_file_lines: c.warn_file_lines.or(p.warn_file_lines),
+            max_file_lines: c.max_file_lines.or(p.max_file_lines),
+            warn_func_lines: c.warn_func_lines.or(p.warn_func_lines),
+            max_func_lines: c.max_func_lines.or(p.max_func_lines),
+            warn_cyclomatic: c.warn_cyclomatic.or(p.warn_cyclomatic),
+            max_cyclomatic: c.max_cyclomatic.or(p.max_cyclomatic),
+            legacy_growth_limit: c.legacy_growth_limit.or(p.legacy_growth_limit),
+            legacy_func_growth_limit: c.legacy_func_growth_limit.or(p.legacy_func_growth_limit),
+            exclude_tests: c.exclude_tests.or(p.exclude_tests),
+            exclude: merge_opt_vec(p.exclude, c.exclude, union_strings),
+            overrides: merge_opt_vec(p.overrides, c.overrides, dedup_extend),
+            asset_budgets: merge_opt_vec(p.asset_budgets, c.asset_budgets, |a, b| {
+                merge_by_key(a, b, |r| r.name.clone())
+            }),
+        }),
     }
 }
 

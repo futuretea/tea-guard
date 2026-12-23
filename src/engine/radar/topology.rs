@@ -1,9 +1,9 @@
 use crate::config::RadarConfig;
 use crate::model::{
     normalize_rel_path, DependencySummary, DirCycleEntry, DirDependencyEntry, DirDepthEntry,
-    DirMetricEntry, ImportTarget, MixedNamingDir, RadarInput, StructureSummary,
+    DirMetricEntry, ImportEdge, ImportTarget, MixedNamingDir, RadarInput, StructureSummary,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const DEFAULT_BUCKET_NAMES: &[&str] = &[
     "utils", "common", "misc", "helpers", "shared", "stuff", "temp",
@@ -317,4 +317,71 @@ impl TarjanState {
             self.sccs.push(scc);
         }
     }
+}
+
+/// Find files belonging to mutually-referencing dead islands (SCCs of size >= 2 whose members
+/// have no incoming references from outside the SCC and contain no live/entrypoint/excluded file).
+pub(super) fn find_dead_island_files(
+    candidate_files: &[String],
+    edges: &[ImportEdge],
+    externally_live: &HashSet<String>,
+) -> HashSet<String> {
+    if candidate_files.len() < 2 {
+        return HashSet::new();
+    }
+    let id_of: BTreeMap<&str, usize> = candidate_files
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.as_str(), i))
+        .collect();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); candidate_files.len()];
+    let mut in_from_inside: Vec<Vec<usize>> = vec![Vec::new(); candidate_files.len()];
+    let mut has_external_in: Vec<bool> = candidate_files
+        .iter()
+        .map(|f| externally_live.contains(f))
+        .collect();
+
+    for edge in edges {
+        let ImportTarget::InternalFile(raw_dst) = &edge.target else {
+            continue;
+        };
+        let dst = normalize_rel_path(raw_dst);
+        let Some(&dst_id) = id_of.get(dst.as_str()) else {
+            continue;
+        };
+        let from = normalize_rel_path(&edge.from_file);
+        if from == dst {
+            continue;
+        }
+        if let Some(&src_id) = id_of.get(from.as_str()) {
+            adj[src_id].push(dst_id);
+            in_from_inside[dst_id].push(src_id);
+        } else {
+            has_external_in[dst_id] = true;
+        }
+    }
+
+    let mut state = TarjanState::new(candidate_files.len());
+    for v in 0..candidate_files.len() {
+        if state.indices[v].is_none() {
+            state.visit(v, &adj);
+        }
+    }
+
+    let mut dead = HashSet::new();
+    for scc in state.sccs {
+        if scc.len() < 2 {
+            continue;
+        }
+        let members: HashSet<usize> = scc.iter().copied().collect();
+        let rooted = scc.iter().any(|&v| {
+            has_external_in[v] || in_from_inside[v].iter().any(|u| !members.contains(u))
+        });
+        if !rooted {
+            for v in scc {
+                dead.insert(candidate_files[v].clone());
+            }
+        }
+    }
+    dead
 }

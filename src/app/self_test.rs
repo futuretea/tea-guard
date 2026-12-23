@@ -381,6 +381,29 @@ fn load_case_spec(case_dir: &Path, rel_case: &str) -> Result<CaseSpec, AppError>
         .map_err(|e| AppError::Config(format!("failed to parse '{rel_case}/case.yaml': {e}")))
 }
 
+fn run_static_class_check(
+    tree_root: &Path,
+    cfg: &EffectiveConfig,
+    files: &[crate::model::FileSnapshot],
+    config_file: &str,
+) -> Result<Vec<Diagnostic>, AppError> {
+    if !cfg.class.is_active() {
+        return Ok(Vec::new());
+    }
+    let artifacts =
+        classfiles::scan_class_files(tree_root, &cfg.class.classes_dirs, cfg.class.exclude_tests)?;
+    let mtimes = classfiles::collect_jvm_source_mtimes(tree_root, files);
+    let class_ctx = class::ClassRunContext {
+        files,
+        class_artifacts: &artifacts,
+        source_mtimes: &mtimes,
+        baseline: None,
+        config_file,
+        strict_bytecode: cfg.class.require_bytecode,
+    };
+    Ok(class::run_class(&cfg.class, &class_ctx)?.diagnostics)
+}
+
 /// Pure-static in-process check against a fixture tree (never executes external plugins).
 fn run_static_check_on_tree(
     tree_root: &Path,
@@ -390,20 +413,21 @@ fn run_static_check_on_tree(
     let files = fs::scan_repo(tree_root, &cfg.exclude)?;
     let resolver_ctx = ResolverContext::build(tree_root, &files, &cfg.languages)?;
     let parsed_files = lang::parse_all(&files, &resolver_ctx);
-    let parsed_map: HashMap<&str, &ParsedFile> = parsed_files
-        .iter()
-        .map(|p| (p.rel_path.as_str(), p))
-        .collect();
-    let mut all_edges: Vec<ImportEdge> = Vec::new();
-    for pf in &parsed_files {
-        all_edges.extend(pf.imports.iter().cloned());
-    }
+    let parsed_map: HashMap<&str, &ParsedFile> =
+        parsed_files.iter().map(|p| (p.rel_path.as_str(), p)).collect();
+    let all_edges: Vec<ImportEdge> =
+        parsed_files.iter().flat_map(|pf| pf.imports.iter().cloned()).collect();
     let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
     let file_paths: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
+    let parsed_sources: Vec<String> = parsed_map.keys().map(|k| (*k).to_string()).collect();
+    let rust_mod_edges = lang::rust::collect_declared_mod_edges(&files, &parsed_files);
 
     let mut raw_diags = Vec::new();
     raw_diags.extend(graph::run_graph(&cfg.graph, &all_edges, None)?);
+    raw_diags.extend(graph::run_unreachable(&cfg.graph, &parsed_sources, &all_edges, &rust_mod_edges)?);
     raw_diags.extend(size::run_size(&cfg.size, &files, &parsed_map, None)?);
+    let (asset_diags, asset_paths) = super::run_asset_budget_checks(tree_root, cfg, None)?;
+    raw_diags.extend(asset_diags);
     let pat = pattern::run_pattern(&cfg.pattern, &files, &parsed_map, None)?;
     raw_diags.extend(pat.diagnostics);
     raw_diags.extend(structure::run_structure(tree_root, &cfg.structure, &files)?);
@@ -411,42 +435,18 @@ fn run_static_check_on_tree(
     raw_diags.extend(co_change::run_co_change(&cfg.co_change, &files, None)?);
     raw_diags.extend(openapi::run_openapi(&cfg.openapi, &files)?);
     raw_diags.extend(sql::run_sql(&cfg.sql, &files, None, config_file)?);
-    if cfg.class.is_active() {
-        let artifacts = classfiles::scan_class_files(
-            tree_root,
-            &cfg.class.classes_dirs,
-            cfg.class.exclude_tests,
-        )?;
-        let mtimes = classfiles::collect_jvm_source_mtimes(tree_root, &files);
-        let class_ctx = class::ClassRunContext {
-            files: &files,
-            class_artifacts: &artifacts,
-            source_mtimes: &mtimes,
-            baseline: None,
-            config_file,
-            strict_bytecode: cfg.class.require_bytecode,
-        };
-        raw_diags.extend(class::run_class(&cfg.class, &class_ctx)?.diagnostics);
-    }
+    raw_diags.extend(run_static_class_check(tree_root, cfg, &files, config_file)?);
     raw_diags.extend(super::check_primitive_entries(cfg, &files));
-    raw_diags.extend(super::rule_health::collect_empty_rule_diagnostics(cfg, &file_paths));
+    raw_diags.extend(super::rule_health::collect_empty_rule_diagnostics(cfg, &file_paths, &asset_paths));
 
     let (after_inline, _) = super::filter_disabled_and_suppressed(cfg, raw_diags, &pat.ignores, None);
     let should_apply_baseline = cfg.baseline.path.as_deref().is_some_and(|rel| {
-        target_rule.starts_with("meta/baseline-")
-            || std::fs::symlink_metadata(tree_root.join(rel)).is_ok()
+        target_rule.starts_with("meta/baseline-") || std::fs::symlink_metadata(tree_root.join(rel)).is_ok()
     });
     let mut final_diags = if should_apply_baseline {
         super::baseline::apply_baseline(
-            tree_root,
-            &cfg.baseline,
-            &cfg.locked,
-            after_inline,
-            &files,
-            config_file,
-            super::baseline::BaselineStaleMode::FullRepo,
-            None,
-            |d| !super::is_unsuppressible(d),
+            tree_root, &cfg.baseline, &cfg.locked, after_inline, &files, config_file,
+            super::baseline::BaselineStaleMode::FullRepo, None, |d| !super::is_unsuppressible(d),
         )?
         .diagnostics
     } else {
