@@ -4,7 +4,7 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
-## [Unreleased]
+## [0.11.0] - 2026-12-22
 
 ### Added
 
@@ -140,6 +140,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Core engines: `graph` (`no_relative_parent`, `layer_stacks`, `isolate`, `no_cycles`, `forbid_imports`), diff-aware four-state `size` ratchet, AST/regex `pattern` rules and built-in presets, Git entropy `radar`, and fail-closed external `plugins` protocol with SHA-256 trust ledger.
 - Automated 5-platform GitHub Releases (`SHA256SUMS.txt`) and `@futuretea/tea-guard` npm wrapper + platform packages distribution.
 
+[0.11.0]: https://github.com/futuretea/tea-guard/compare/v0.10.1...v0.11.0
+[0.10.1]: https://github.com/futuretea/tea-guard/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/futuretea/tea-guard/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/futuretea/tea-guard/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/futuretea/tea-guard/compare/v0.7.0...v0.8.0

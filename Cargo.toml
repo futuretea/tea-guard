@@ -1,6 +1,6 @@
 [package]
 name = "tea-guard"
-version = "0.10.1"
+version = "0.11.0"
 edition = "2021"
 description = "Cross-language repository entropy control and architecture gate CLI"
 license = "Apache-2.0"
