@@ -64,7 +64,7 @@ cargo install --path .
 npx skills add futuretea/tea-guard --skill tea-guard -g
 ```
 
-该 Skill 同时附带零额外运行时依赖的[变更复用审查指南](skills/tea-guard/references/reuse-review.md)（对照仓内封装、当前版本标准库与已声明依赖审视新增工具函数），以及 [Go](skills/tea-guard/references/go-mutation.md) 和
+该 Skill 同时附带零额外运行时依赖的离线 [tea-guard.yaml 配置速查](skills/tea-guard/references/configuration.md) 与[变更复用审查指南](skills/tea-guard/references/reuse-review.md)（对照仓内封装、当前版本标准库与已声明依赖审视新增工具函数），以及 [Go](skills/tea-guard/references/go-mutation.md) 和
 [TypeScript + Vitest](skills/tea-guard/references/ts-mutation.md) 的可选变异测试指南与脚本。
 以上命令将 Skill 安装到目标仓库之外的用户目录。需要验证关键断言时，再按指南在已获授权的隔离环境中准备依赖。
 单独安装 CLI 不包含这些脚本，静态检查也不会执行它们。

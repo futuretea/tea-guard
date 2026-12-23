@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Bundle an offline `tea-guard.yaml` configuration schema reference (`skills/tea-guard/references/configuration.md`) in the `tea-guard` Agent Skill and document `languages`, `radar`, `plugins`, and top-level keys in `SKILL.md` so agents can author valid `deny_unknown_fields` configs offline.
 - Add a pure-inspection diff reuse & reinvention review guide (`skills/tea-guard/references/reuse-review.md`) to the `tea-guard` Agent Skill to audit newly added helpers against repository wrappers, version-checked stdlib APIs, and declared dependencies, and promote recurring patterns into `primitives`/`pattern` rules (zero CLI or runtime impact).
 - Ship the optional Go and TypeScript mutation runners and their guides with the existing `tea-guard` skill. The CLI stays static and has no new runtime dependencies.
 
