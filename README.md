@@ -64,11 +64,11 @@ This repository ships a standalone Agent Skill at [skills/tea-guard/SKILL.md](sk
 npx skills add futuretea/tea-guard --skill tea-guard -g
 ```
 
-The skill includes optional mutation testing guides and scripts for
+The skill also ships a pure-inspection [diff reuse review guide](skills/tea-guard/references/reuse-review.md) (zero extra runtime dependencies) to audit newly added helpers against repository wrappers, version-checked stdlib APIs, and declared dependencies, plus optional mutation testing guides and scripts for
 [Go](skills/tea-guard/references/go-mutation.md) and
 [TypeScript with Vitest](skills/tea-guard/references/ts-mutation.md).
 The command installs the skill outside the target, in your user profile.
-Only set up runtime dependencies when using a guide in an authorized isolated
+Only set up runtime dependencies when using a mutation guide in an authorized isolated
 job. Installing the CLI alone leaves these tools out. Static checks never run them.
 
 ## Quick Start

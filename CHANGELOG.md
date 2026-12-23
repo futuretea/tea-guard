@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Add a pure-inspection diff reuse & reinvention review guide (`skills/tea-guard/references/reuse-review.md`) to the `tea-guard` Agent Skill to audit newly added helpers against repository wrappers, version-checked stdlib APIs, and declared dependencies, and promote recurring patterns into `primitives`/`pattern` rules (zero CLI or runtime impact).
 - Ship the optional Go and TypeScript mutation runners and their guides with the existing `tea-guard` skill. The CLI stays static and has no new runtime dependencies.
 
 ## [0.10.1] - 2026-12-17
