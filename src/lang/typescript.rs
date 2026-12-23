@@ -78,6 +78,10 @@ pub(crate) fn resolve_ts_specifier(
             return Err("unresolved tsconfig path alias".to_string());
         }
 
+        if let Some(found) = ts.workspace.resolve(raw, scanned, probe_ts_file) {
+            return Ok(ImportTarget::InternalFile(found));
+        }
+
         if let Some(found) = scope
             .base_url
             .as_deref()
@@ -86,6 +90,8 @@ pub(crate) fn resolve_ts_specifier(
         {
             return Ok(ImportTarget::InternalFile(found));
         }
+    } else if let Some(found) = ts.workspace.resolve(raw, scanned, probe_ts_file) {
+        return Ok(ImportTarget::InternalFile(found));
     }
 
     Ok(ImportTarget::External(raw.to_string()))

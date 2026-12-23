@@ -13,7 +13,24 @@ pub(crate) fn validate_sql(cfg: &SqlConfig) -> Result<(), AppError> {
     validate_forbid_foreign_keys_on(cfg)?;
     validate_multi_tenant(cfg)?;
     validate_schema_snapshot(cfg)?;
+    validate_migration_limits(cfg)?;
     validate_dialect_rules(cfg)?;
+    Ok(())
+}
+
+fn validate_migration_limits(cfg: &SqlConfig) -> Result<(), AppError> {
+    if cfg.max_altered_tables_per_migration == Some(0) {
+        return Err(AppError::Config(
+            "`sql.max_altered_tables_per_migration` must be at least 1".into(),
+        ));
+    }
+    if let Some(raw) = &cfg.min_version {
+        if crate::config::schema::sql::parse_sql_version_segments(raw).is_none() {
+            return Err(AppError::Config(format!(
+                "`sql.min_version` must be a valid numeric version (e.g. '114' or '2026.01'): '{raw}'"
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -157,8 +174,15 @@ fn validate_schema_snapshot(cfg: &SqlConfig) -> Result<(), AppError> {
 
 fn validate_dialect_rules(cfg: &SqlConfig) -> Result<(), AppError> {
     let pg_rules = [
+        ("implicit_transaction", cfg.implicit_transaction),
         ("require_concurrent_index", cfg.require_concurrent_index),
+        ("require_concurrent_drop_index", cfg.require_concurrent_drop_index),
+        (
+            "require_single_statement_concurrent_index",
+            cfg.require_single_statement_concurrent_index,
+        ),
         ("require_lock_timeout", cfg.require_lock_timeout),
+        ("require_statement_timeout", cfg.require_statement_timeout),
         ("require_not_valid_constraints", cfg.require_not_valid_constraints),
         ("forbid_table_rewrite_ddl", cfg.forbid_table_rewrite_ddl),
         ("require_timestamptz", cfg.require_timestamptz),

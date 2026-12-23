@@ -10,35 +10,54 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::Span;
 use std::collections::BTreeSet;
 
-pub(super) fn parse_sql(
+pub(super) struct ParsedSqlFile {
+    pub(super) statements: Vec<Statement>,
+    pub(super) stripped_do_blocks: usize,
+    pub(super) concurrent_drop_index_ordinals: BTreeSet<usize>,
+}
+
+impl ParsedSqlFile {
+    pub(super) fn is_concurrent_drop_index_ordinal(&self, drop_index_ordinal: usize) -> bool {
+        self.concurrent_drop_index_ordinals.contains(&drop_index_ordinal)
+    }
+
+    pub(super) fn total_statements(&self) -> usize {
+        self.statements.len() + self.stripped_do_blocks
+    }
+}
+
+pub(super) fn parse_sql(dialect: SqlDialectKind, content: &str) -> Result<Vec<Statement>, String> {
+    parse_sql_with_meta(dialect, content).map(|p| p.statements)
+}
+
+pub(super) fn parse_sql_with_meta(
     dialect: SqlDialectKind,
     content: &str,
-) -> Result<Vec<Statement>, String> {
-    let preprocessed;
-    let source = if dialect == SqlDialectKind::Postgresql {
-        preprocessed = strip_pg_do_blocks(content);
-        preprocessed.as_str()
-    } else {
-        content
-    };
+) -> Result<ParsedSqlFile, String> {
+    let (buf, stripped_do_blocks, concurrent_drop_index_ordinals) =
+        if dialect == SqlDialectKind::Postgresql {
+            preprocess_pg_sql(content)
+        } else {
+            (String::new(), 0, BTreeSet::new())
+        };
+    let source = if dialect == SqlDialectKind::Postgresql { buf.as_str() } else { content };
     let d: Box<dyn Dialect> = match dialect {
         SqlDialectKind::Generic => Box::new(GenericDialect {}),
         SqlDialectKind::Postgresql => Box::new(PostgreSqlDialect {}),
         SqlDialectKind::Mysql => Box::new(MySqlDialect {}),
         SqlDialectKind::Sqlite => Box::new(SQLiteDialect {}),
     };
-    Parser::parse_sql(d.as_ref(), source).map_err(|e| e.to_string())
+    let statements = Parser::parse_sql(d.as_ref(), source).map_err(|e| e.to_string())?;
+    Ok(ParsedSqlFile { statements, stripped_do_blocks, concurrent_drop_index_ordinals })
 }
 
-/// Replaces top-level PostgreSQL `DO [LANGUAGE ...] $tag$...$tag$ [LANGUAGE ...];` blocks
-/// with spaces while keeping all newlines intact so subsequent statement line numbers stay exact.
-/// Unclosed/malformed `DO` blocks are left untouched so `sqlparser` reports a parse error.
-pub(super) fn strip_pg_do_blocks(content: &str) -> String {
+/// Blank top-level PG `DO ... $tag$...$tag$;` blocks and `CONCURRENTLY` in `DROP INDEX CONCURRENTLY`
+/// while preserving all newlines so line numbers stay exact.
+fn preprocess_pg_sql(content: &str) -> (String, usize, BTreeSet<usize>) {
     let bytes = content.as_bytes();
     let mut out = bytes.to_vec();
-    let mut i = 0;
-    let mut at_stmt_start = true;
-
+    let (mut i, mut at_stmt_start, mut do_count, mut drop_idx_ord) = (0, true, 0usize, 0usize);
+    let mut concurrent_drops = BTreeSet::new();
     while i < bytes.len() {
         let next = skip_ws_and_comments(bytes, i);
         if next != i {
@@ -47,25 +66,38 @@ pub(super) fn strip_pg_do_blocks(content: &str) -> String {
         }
         if at_stmt_start {
             if let Some(end) = match_pg_do_stmt(bytes, i) {
-                for b in &mut out[i..end] {
-                    if *b != b'\n' {
-                        *b = b' ';
-                    }
-                }
+                for b in &mut out[i..end] { if *b != b'\n' { *b = b' '; } }
+                do_count += 1;
                 i = end;
-                at_stmt_start = true;
                 continue;
+            }
+            if let Some(after_idx) = match_pg_drop_index_head(bytes, i) {
+                let ord = drop_idx_ord;
+                drop_idx_ord += 1;
+                let kw_start = skip_ws_and_comments(bytes, after_idx);
+                if let Some(kw_end) = match_keyword(bytes, kw_start, b"CONCURRENTLY") {
+                    for b in &mut out[kw_start..kw_end] { if *b != b'\n' { *b = b' '; } }
+                    concurrent_drops.insert(ord);
+                    i = kw_end;
+                    at_stmt_start = false;
+                    continue;
+                }
             }
         }
         if bytes[i] == b';' {
             at_stmt_start = true;
             i += 1;
-            continue;
+        } else {
+            at_stmt_start = false;
+            i = advance_non_comment_token(bytes, i);
         }
-        at_stmt_start = false;
-        i = advance_non_comment_token(bytes, i);
     }
-    String::from_utf8(out).unwrap_or_else(|_| content.to_string())
+    (String::from_utf8(out).unwrap_or_else(|_| content.to_string()), do_count, concurrent_drops)
+}
+
+fn match_pg_drop_index_head(bytes: &[u8], start: usize) -> Option<usize> {
+    let after_drop = match_keyword(bytes, start, b"DROP")?;
+    match_keyword(bytes, skip_ws_and_comments(bytes, after_drop), b"INDEX")
 }
 
 fn is_ident_byte(b: u8) -> bool {

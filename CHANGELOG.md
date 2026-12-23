@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **JS/TS monorepo workspace `package.json#exports` resolution**: auto-discovers `pnpm-workspace.yaml` and root `package.json#workspaces` members and resolves exact, wildcard, and conditional `exports` (plus `types`/`module`/`main` fallbacks) to internal files so cross-package `layer_stacks`, `no_cycles`, `forbid_imports`, and `radar` orphan detection work without `tsconfig` `paths` duplication.
+- **SQL production migration safety guards**: adds native PostgreSQL `DROP INDEX CONCURRENTLY` preprocessing & transaction-safety checks, cross-branch migration version collision detection against `<base>` tip under `--diff <base>...`, and opt-in `sql.min_version`, `sql.implicit_transaction`, `sql.require_concurrent_drop_index`, `sql.require_single_statement_concurrent_index`, `sql.require_statement_timeout`, `sql.max_altered_tables_per_migration`, `sql.require_down_migration`, and `sql.forbid_cascade_update` (all monotonically enforced by `locked`).
+- **Markdown link & local-path leak checks (`docs`)**: validates Markdown inline links, images, reference definitions, and local autolinks (`docs/broken-path` and `docs/local-path-link` for `file://`, Windows drive paths, `~/...`, and Unix machine-local prefixes while permitting origin-relative web routes).
+
 ### Changed
 
 - Ship the optional Go and TypeScript mutation runners and their guides with the existing `tea-guard` skill. The CLI stays static and has no new runtime dependencies.

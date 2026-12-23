@@ -36,7 +36,7 @@ cargo build --release
 | `model` | `src/model/**` | `model` |
 | `foundation` | `src/config/**`, `src/fs/**` | `model`, `foundation` |
 | `lang` | `src/lang/**` | `model`, `src/config/**`, `lang` (no `src/fs/**`) |
-| `engine` | `src/engine/<engine>/**`, `src/engine/co_change.rs`, `src/engine/docs.rs` (excluding `src/engine/mod.rs`) | `model`, `src/config/**`, `lang` (`allow_same_layer: false`; isolated from other engines and from `src/fs/**`, `src/cli/**`, `src/output/**`, `src/app/**`) |
+| `engine` | `src/engine/<engine>/**`, `src/engine/co_change.rs` (excluding `src/engine/mod.rs`) | `model`, `src/config/**`, `lang` (`allow_same_layer: false`; isolated from other engines and from `src/fs/**`, `src/cli/**`, `src/output/**`, `src/app/**`) |
 | `cli-output` | `src/cli/**`, `src/output/**` | `model`, `cli-output` (no `engine`, `lang`, `config`, or `fs`) |
 | `app` | `src/app/**` | All lower layers |
 

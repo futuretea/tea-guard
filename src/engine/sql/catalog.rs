@@ -52,6 +52,7 @@ pub(super) struct ForeignKeyState {
     pub(super) ref_table_display: String,
     pub(super) ref_columns: Vec<String>,
     pub(super) on_delete: Option<ReferentialAction>,
+    pub(super) on_update: Option<ReferentialAction>,
     pub(super) defined_file: String,
     pub(super) defined_line: usize,
 }
@@ -429,6 +430,7 @@ pub(super) fn build_fk_state(
         ref_table_display: display_object_name(&fk.foreign_table),
         ref_columns: ref_cols,
         on_delete: fk.on_delete,
+        on_update: fk.on_update,
         defined_file: file.to_string(),
         defined_line: line,
     }

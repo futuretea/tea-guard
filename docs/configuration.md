@@ -233,9 +233,10 @@ structure:
 
 ### `docs`
 
-Opt-in broken repository path link checker across documentation and skill files. Runs in both `--diff` and `--all` modes, skipping fenced code blocks and non-root prose tokens.
+Opt-in broken repository path and Markdown link/local-path leak checker across documentation and skill files. Runs in both `--diff` and `--all` modes, skipping fenced code blocks and inline code spans (for link checks).
 
-Fields: `paths`, `exclude`, `roots` (auto-inferred from non-hidden top-level repo directories when empty), `ignore_patterns`.
+- Validates inline backticked repository paths (`docs/broken-path`), Markdown inline links/images/reference definitions resolving to missing or escaping repository paths (`docs/broken-path`), and machine-local links (`file://`, Windows drive paths, `~/...`, and Unix local prefixes like `/Users/`, `/home/`, `/tmp/`) via `docs/local-path-link` while permitting origin-relative web paths like `/docs/intro`.
+- Fields: `paths`, `exclude`, `roots` (auto-inferred from non-hidden top-level repo directories when empty), `ignore_patterns`.
 
 ```yaml
 docs:
@@ -291,15 +292,15 @@ openapi:
 
 Pure-static SQL DDL and migration contract gate. Replays DDL files in sorted path order with zero live database connection and fails fast on dialect-mismatched flags.
 
-- **Core settings**: `dialect` (`generic` | `postgresql` | `mysql` | `sqlite`, default `generic`), `preset` (`safe` | `recommended`), `paths`, `exclude`, `severity` (`error`).
+- **Core settings**: `dialect` (`generic` | `postgresql` | `mysql` | `sqlite`, default `generic`), `preset` (`safe` | `recommended`), `paths`, `exclude`, `min_version` (numeric version floor; earlier migrations are still replayed into `SchemaCatalog` while suppressing historical diagnostics except `sql/modified-migration`), `severity` (`error`).
 - **Presets** (any individual boolean flag can still override the preset):
   - `safe`: enables `check_foreign_key_integrity`, `check_transaction_safety`, `forbid_unqualified_dml`, `forbid_duplicate_migration_versions`.
   - `recommended`: includes `safe` plus `forbid_destructive_ddl`, `forbid_modify_existing_migrations`, `require_primary_key`, `forbid_redundant_indexes`, `forbid_float_types`, and dialect-appropriate online-DDL/type guards below.
 - **Statement & schema guards**: `forbid_destructive_ddl`, `forbid_unqualified_dml`, `require_if_not_exists`, `require_primary_key`, `require_explicit_nullability`, `require_table_comment`, `require_column_comment`, `forbid_float_types`, `required_indexes` (`{ table, columns, unique, leading_only, where_clause }`; `unique: true` cannot combine with `leading_only: true`).
-- **Relation, index & multi-tenant guards**: `check_foreign_key_integrity`, `require_foreign_key_index`, `forbid_cascade_delete`, `forbid_redundant_indexes`, `forbid_fk_cycles`, `forbid_check_constraints`, `forbid_composite_foreign_keys`, `forbid_foreign_keys_on` (table names or `"*"`), `multi_tenant` (`{ column, exclude_tables, require_on_all_tables }`).
-- **Migration discipline & snapshot drift**: `forbid_modify_existing_migrations`, `forbid_duplicate_migration_versions`, `check_transaction_safety`, `schema_snapshot` (repository-relative SQL snapshot file for AST-level drift checks).
+- **Relation, index & multi-tenant guards**: `check_foreign_key_integrity`, `require_foreign_key_index`, `forbid_cascade_delete`, `forbid_cascade_update`, `forbid_redundant_indexes`, `forbid_fk_cycles`, `forbid_check_constraints`, `forbid_composite_foreign_keys`, `forbid_foreign_keys_on` (table names or `"*"`), `multi_tenant` (`{ column, exclude_tables, require_on_all_tables }`).
+- **Migration discipline & snapshot drift**: `forbid_modify_existing_migrations`, `forbid_duplicate_migration_versions` (also detects cross-branch collisions against `<base>` tip under `--diff <base>...`), `require_down_migration` (verifies `.up.sql` has a sibling `.down.sql` even when `exclude` omits `*.down.sql`), `max_altered_tables_per_migration` (caps distinct existing tables altered per file to prevent cross-table lock holds), `check_transaction_safety`, `schema_snapshot` (repository-relative SQL snapshot file for AST-level drift checks).
 - **Dialect-specific flags** (require matching `dialect`, otherwise exit `2`):
-  - `postgresql`: `require_concurrent_index` (`CREATE INDEX` only; `DROP INDEX CONCURRENTLY` is not currently enforced), `require_lock_timeout`, `require_not_valid_constraints`, `forbid_table_rewrite_ddl`, `require_timestamptz`.
+  - `postgresql`: `implicit_transaction` (recognizes top-level `SET LOCAL lock_timeout` / `SET LOCAL statement_timeout` for runners wrapping each file in an implicit transaction), `require_concurrent_index`, `require_concurrent_drop_index` (`DROP INDEX CONCURRENTLY` is natively preprocessed and checked for transaction safety), `require_single_statement_concurrent_index`, `require_lock_timeout`, `require_statement_timeout`, `require_not_valid_constraints`, `forbid_table_rewrite_ddl`, `require_timestamptz`.
   - `mysql`: `require_utf8mb4`.
   - `sqlite`: `require_strict_tables`.
 
@@ -415,7 +416,7 @@ Tuning options for read-only `tea-guard report`.
 
 ## Language Resolution (`languages`)
 
-Most layouts are auto-discovered (monorepo nearest-ancestor `tsconfig.json`/`jsconfig.json`, `go.work`/`go.mod` with confined local `replace`, Rust crates, JVM source roots, Swift SPM `Sources/`/`Modules/`, PHP `composer.json` PSR-4, C# namespaces). Use `languages` when custom roots or include paths are needed:
+Most layouts are auto-discovered (monorepo nearest-ancestor `tsconfig.json`/`jsconfig.json`, JS/TS workspace `pnpm-workspace.yaml` / `package.json#workspaces` + member `package.json#exports`, `go.work`/`go.mod` with confined local `replace`, Rust crates, JVM source roots, Swift SPM `Sources/`/`Modules/`, PHP `composer.json` PSR-4, C# namespaces). Use `languages` when custom roots or include paths are needed:
 
 ```yaml
 languages:

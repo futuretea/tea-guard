@@ -179,7 +179,7 @@ size:
 | 分类 | 配置节 | 能力摘要 |
 |------|--------|---------|
 | **顶层与团队治理** | `version`、`extends_defaults`、`disable`、`exclude`、`extends`、`locked`、`baseline`、`governance` | 内置默认规则（`size` 600/80/15、增量 `graph/no-cycles`、默认 preset）、全局排除、列表式仓内离线继承 `extends`（可选 `sha256` 校验）、单调防篡改 `locked`、基于指纹的外部 `baseline`、`on_empty_rule` 与 `tea-guard test` 样例配置（[详情](docs/configuration.md#governance-inheritance--baseline)）。 |
-| **架构与目录卫生** | `graph`、`primitives`、`structure`、`docs`、`co_change` | 多作用域 `layer_stacks`（支持栈级与单层 `allow_same_layer`）、兄弟域 `isolate`、`file`/`dir` 环检测、传递 `forbid_imports`、`no_relative_parent`、单入口安全原语锁 `primitives`、目录上限与墓碑、Markdown 路径防漂移、diff 协同改动契约（[详情](docs/configuration.md#architecture--hygiene-engines)）。 |
+| **架构与目录卫生** | `graph`、`primitives`、`structure`、`docs`、`co_change` | 多作用域 `layer_stacks`（支持栈级与单层 `allow_same_layer`）、兄弟域 `isolate`、`file`/`dir` 环检测、传递 `forbid_imports`、`no_relative_parent`、单入口安全原语锁 `primitives`、目录上限与墓碑、Markdown 路径/链接防漂移与本机路径拦截、diff 协同改动契约（[详情](docs/configuration.md#architecture--hygiene-engines)）。 |
 | **静态契约与字节码** | `openapi`、`sql`、`class` | 纯静态 OpenAPI 3.0/3.1 契约门禁（多分组与仓内 `$ref`）、SQL DDL/迁移回放（`generic`/`postgresql`/`mysql`/`sqlite`、`safe`/`recommended` preset、在线 DDL 与快照漂移）以及纯 Rust JVM `.class` 字节码架构门禁（[详情](docs/configuration.md#static-contract--bytecode-engines)）。 |
 | **体量、模式、雷达与语言** | `size`、`pattern`、`radar`、`languages` | 四态增量体量棘轮（支持警告/强制双档阈值 `warn_*`/`max_*`）、默认与可选 `no-bare-todo` preset、语法树遮罩/多行正则与 Tree-sitter query 规则、Git 熵雷达调优及各语言解析覆写（`tsconfig`、`go_mod`、`source_roots`、`module_roots`、`include_dirs`）（[详情](docs/configuration.md#size-pattern--radar)）。 |
 

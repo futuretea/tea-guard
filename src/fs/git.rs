@@ -136,9 +136,12 @@ fn resolve_commit_sha(repo_root: &Path, rev: &str) -> Result<String, AppError> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn resolve_diff_base_sha(repo_root: &Path, rev: &str) -> Result<String, AppError> {
+fn resolve_diff_base_sha(
+    repo_root: &Path,
+    rev: &str,
+) -> Result<(String, Option<(String, String)>), AppError> {
     let Some((left, right)) = rev.split_once("...") else {
-        return resolve_commit_sha(repo_root, rev);
+        return Ok((resolve_commit_sha(repo_root, rev)?, None));
     };
     if left.is_empty() || right.contains("...") {
         return Err(AppError::Git(format!(
@@ -168,7 +171,37 @@ fn resolve_diff_base_sha(repo_root: &Path, rev: &str) -> Result<String, AppError
             "no common ancestor found between '{left}' and HEAD (try fetching more history or running with `--all`)"
         )));
     }
-    Ok(merged)
+    Ok((merged, Some((left.to_string(), base_sha))))
+}
+
+fn list_tree_files(
+    repo_root: &Path,
+    rev_sha: &str,
+    prefix: &str,
+    excluder: &super::PathExcluder,
+) -> Option<std::collections::BTreeSet<String>> {
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "ls-tree",
+        "-r",
+        "--full-name",
+        "--name-only",
+        rev_sha,
+    ];
+    if !prefix.is_empty() {
+        args.extend(["--", "."]);
+    }
+    let out = Command::new("git").args(&args).current_dir(repo_root).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let files = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| strip_git_prefix(line, prefix))
+        .filter(|rel| !excluder.is_excluded(rel))
+        .collect();
+    Some(files)
 }
 
 /// Load diff baseline against `base_ref` (working tree vs `base_ref` + untracked files).
@@ -211,12 +244,21 @@ fn load_diff_baseline_scoped(
         return Err(AppError::Git("target directory is not a git repository".into()));
     }
     let excluder = super::PathExcluder::new(extra_excludes)?;
-    let resolved_sha = resolve_diff_base_sha(repo_root, base_ref)?;
+    let (resolved_sha, base_tip) = resolve_diff_base_sha(repo_root, base_ref)?;
     let prefix = resolve_git_prefix(repo_root);
+    let (base_tip_ref, base_tip_files) = match base_tip {
+        Some((label, tip_sha)) if pathspecs.is_empty() => {
+            let files = list_tree_files(repo_root, &tip_sha, &prefix, &excluder);
+            (Some(label), files)
+        }
+        _ => (None, None),
+    };
     let scanned_map: HashMap<&str, &FileSnapshot> =
         scanned_files.iter().map(|f| (f.rel_path.as_str(), f)).collect();
     let mut baseline = DiffBaseline {
         base_ref: base_ref.to_string(),
+        base_tip_ref,
+        base_tip_files,
         is_git_repo: true,
         has_commits: true,
         ..Default::default()

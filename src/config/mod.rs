@@ -20,8 +20,8 @@ pub use schema::{
     ForbidImportRule, GoLangConfig, GovernanceConfig, GraphConfig, IsolateRule, JavaLangConfig,
     LanguagesConfig, LayerDef, LayerStack, LockedConfig, LuaLangConfig, NoCyclesRule,
     NoRelativeParentRule, OpenApiConfig, OpenApiGroupConfig, PatternConfig, PatternRule,
-    PluginConfig, PluginProtocol, PrimitiveRule, PythonLangConfig, RadarConfig, SizeConfig,
-    SizeOverride, SourceRootsLangConfig, SqlConfig, SqlDialectKind, SqlMultiTenantConfig,
+    PluginConfig, PluginProtocol, PrimitiveRule, PythonLangConfig, RadarConfig,
+    parse_sql_version_segments, SizeConfig, SizeOverride, SourceRootsLangConfig, SqlConfig, SqlDialectKind, SqlMultiTenantConfig,
     SqlPresetKind, SqlRequiredIndex, StructureConfig, StructureDirOverride, SwiftLangConfig,
     TypeScriptLangConfig, DEFAULT_PLUGIN_TIMEOUT_MS, DEFAULT_PRESETS, MAX_PLUGIN_TIMEOUT_MS,
 };

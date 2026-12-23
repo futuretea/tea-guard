@@ -116,6 +116,12 @@ pub(super) fn check_sql_lock(
             "cannot change `sql.dialect` when SQL rules are locked".into(),
         ));
     }
+    if p.implicit_transaction != m.implicit_transaction {
+        return Err(AppError::Config(
+            "cannot change `sql.implicit_transaction` when SQL rules are locked".into(),
+        ));
+    }
+    check_sql_version_and_alter_locks(p, m, locked)?;
     check_retained_items(&p.paths, &m.paths, "`sql.paths` glob")?;
     check_no_extra_items(&p.exclude, &m.exclude, "`sql.exclude` glob")?;
     check_retained_items(
@@ -159,15 +165,20 @@ fn check_sql_boolean_guards(
         (&["sql/invalid-fk-set-null", "sql/invalid-fk-target"], p.check_foreign_key_integrity, m.check_foreign_key_integrity),
         (&["sql/missing-fk-index"], p.require_foreign_key_index, m.require_foreign_key_index),
         (&["sql/cascade-delete"], p.forbid_cascade_delete, m.forbid_cascade_delete),
+        (&["sql/cascade-update"], p.forbid_cascade_update, m.forbid_cascade_update),
         (&["sql/redundant-index"], p.forbid_redundant_indexes, m.forbid_redundant_indexes),
         (&["sql/fk-cycle"], p.forbid_fk_cycles, m.forbid_fk_cycles),
         (&["sql/check-constraint"], p.forbid_check_constraints, m.forbid_check_constraints),
         (&["sql/composite-foreign-key"], p.forbid_composite_foreign_keys, m.forbid_composite_foreign_keys),
         (&["sql/modified-migration"], p.forbid_modify_existing_migrations, m.forbid_modify_existing_migrations),
         (&["sql/duplicate-migration-version"], p.forbid_duplicate_migration_versions, m.forbid_duplicate_migration_versions),
+        (&["sql/missing-down-migration"], p.require_down_migration, m.require_down_migration),
         (&["sql/concurrent-in-transaction", "sql/ddl-dml-mixed-transaction"], p.check_transaction_safety, m.check_transaction_safety),
         (&["sql/non-concurrent-index"], p.require_concurrent_index, m.require_concurrent_index),
+        (&["sql/non-concurrent-drop-index"], p.require_concurrent_drop_index, m.require_concurrent_drop_index),
+        (&["sql/concurrent-not-single-statement"], p.require_single_statement_concurrent_index, m.require_single_statement_concurrent_index),
         (&["sql/missing-lock-timeout"], p.require_lock_timeout, m.require_lock_timeout),
+        (&["sql/missing-statement-timeout"], p.require_statement_timeout, m.require_statement_timeout),
         (&["sql/missing-not-valid"], p.require_not_valid_constraints, m.require_not_valid_constraints),
         (&["sql/table-rewrite-ddl"], p.forbid_table_rewrite_ddl, m.forbid_table_rewrite_ddl),
         (&["sql/legacy-utf8-charset"], p.require_utf8mb4, m.require_utf8mb4),
@@ -183,6 +194,35 @@ fn check_sql_boolean_guards(
                 )));
             }
         }
+    }
+    Ok(())
+}
+
+fn check_sql_version_and_alter_locks(
+    p: &SqlConfig,
+    m: &SqlConfig,
+    locked: &LockedConfig,
+) -> Result<(), AppError> {
+    if p.max_altered_tables_per_migration.is_some_and(|pl| {
+        m.max_altered_tables_per_migration.is_none_or(|ml| ml > pl)
+    }) && is_rule_locked(locked, "sql/multi-table-alter")
+    {
+        return Err(AppError::Config(
+            "cannot relax locked `sql.max_altered_tables_per_migration`".into(),
+        ));
+    }
+    let min_relaxed = match (&p.min_version, &m.min_version) {
+        (None, Some(_)) => true,
+        (Some(pv), Some(mv)) => {
+            use crate::config::schema::sql::parse_sql_version_segments;
+            parse_sql_version_segments(mv) > parse_sql_version_segments(pv)
+        }
+        _ => false,
+    };
+    if min_relaxed {
+        return Err(AppError::Config(
+            "cannot raise `sql.min_version` when SQL rules are locked".into(),
+        ));
     }
     Ok(())
 }

@@ -28,6 +28,9 @@ pub(super) fn check_integrity_rules(
         if cfg.forbid_cascade_delete {
             check_table_cascade_delete(table, cfg, diags);
         }
+        if cfg.forbid_cascade_update {
+            check_table_cascade_update(table, cfg, diags);
+        }
         if cfg.forbid_redundant_indexes {
             check_table_redundant_indexes(table, cfg, diags);
         }
@@ -217,6 +220,29 @@ fn check_table_cascade_delete(table: &TableState, cfg: &SqlConfig, diags: &mut V
                     ),
                 )
                 .with_hint("Prefer `ON DELETE RESTRICT` or `NO ACTION` and orchestrate deletions explicitly."),
+            );
+        }
+    }
+}
+
+fn check_table_cascade_update(table: &TableState, cfg: &SqlConfig, diags: &mut Vec<Diagnostic>) {
+    for fk in &table.foreign_keys {
+        if fk.on_update == Some(ReferentialAction::Cascade) {
+            diags.push(
+                Diagnostic::new(
+                    "sql/cascade-update",
+                    EngineKind::Sql,
+                    cfg.severity,
+                    &fk.defined_file,
+                    fk.defined_line,
+                    format!(
+                        "Foreign key '{}({})' -> '{}' uses `ON UPDATE CASCADE`",
+                        table.display_name,
+                        fk.columns.join(", "),
+                        fk.ref_table_display
+                    ),
+                )
+                .with_hint("Avoid cascading key rewrites; prefer `ON UPDATE RESTRICT` or `NO ACTION`."),
             );
         }
     }

@@ -1,46 +1,99 @@
-use super::ast_util::{canonical_table_name, display_object_name, stmt_start_line};
+use super::ast_util::{canonical_table_name, display_object_name, stmt_start_line, ParsedSqlFile};
 use super::dialect_types::check_dialect_types_and_charset;
-use super::pg_online::check_pg_online_ddl;
-use crate::config::{SqlConfig, SqlDialectKind};
+use super::pg_online::{check_max_altered_tables, check_pg_online_ddl};
+use crate::config::{parse_sql_version_segments, SqlConfig, SqlDialectKind};
 use crate::model::{Diagnostic, DiffBaseline, EngineKind};
 use globset::GlobSet;
 use sqlparser::ast::{
-    ContextModifier, Expr, Reset, ResetStatement, Set, SetExpr, Statement, Value,
+    ContextModifier, Expr, ObjectType, Reset, ResetStatement, Set, SetExpr, Statement, Value,
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Debug, Default)]
 pub(super) struct FileMigrationState {
     in_transaction: bool,
+    implicit_tx_active: bool,
     tx_has_ddl: bool,
     tx_has_dml: bool,
     session_lock_timeout: bool,
     local_lock_timeout: Option<bool>,
+    session_statement_timeout: bool,
+    local_statement_timeout: Option<bool>,
     tables_created_in_file: HashSet<String>,
+    indexes_created_in_file: HashSet<String>,
+    altered_existing_tables: BTreeSet<String>,
+    drop_index_count: usize,
 }
 
 impl FileMigrationState {
+    pub(super) fn new(implicit_transaction: bool) -> Self {
+        Self {
+            implicit_tx_active: implicit_transaction,
+            ..Self::default()
+        }
+    }
+
     fn enter_transaction(&mut self) {
         self.in_transaction = true;
         self.tx_has_ddl = false;
         self.tx_has_dml = false;
         self.local_lock_timeout = None;
+        self.local_statement_timeout = None;
     }
 
     fn exit_transaction(&mut self) {
         self.in_transaction = false;
+        self.implicit_tx_active = false;
         self.tx_has_ddl = false;
         self.tx_has_dml = false;
         self.local_lock_timeout = None;
+        self.local_statement_timeout = None;
+    }
+
+    fn in_local_tx_scope(&self) -> bool {
+        self.in_transaction || self.implicit_tx_active
     }
 
     pub(super) fn has_lock_timeout(&self) -> bool {
         self.local_lock_timeout.unwrap_or(self.session_lock_timeout)
     }
 
+    pub(super) fn has_statement_timeout(&self) -> bool {
+        self.local_statement_timeout
+            .unwrap_or(self.session_statement_timeout)
+    }
+
     pub(super) fn was_created_in_file(&self, tkey: &str) -> bool {
         self.tables_created_in_file.contains(tkey)
     }
+
+    pub(super) fn was_index_created_in_file(&self, ikey: &str) -> bool {
+        self.indexes_created_in_file.contains(ikey)
+    }
+
+    pub(super) fn record_altered_table(&mut self, tkey: String) -> (bool, usize) {
+        let newly_added = self.altered_existing_tables.insert(tkey);
+        (newly_added, self.altered_existing_tables.len())
+    }
+
+    pub(super) fn next_drop_index_ordinal(&mut self) -> usize {
+        let ord = self.drop_index_count;
+        self.drop_index_count += 1;
+        ord
+    }
+}
+
+pub(super) fn file_meets_min_version(rel: &str, cfg: &SqlConfig) -> bool {
+    let Some(min_raw) = cfg.min_version.as_deref() else {
+        return true;
+    };
+    let Some(min_segs) = parse_sql_version_segments(min_raw) else {
+        return true;
+    };
+    let Some(file_ver) = extract_migration_version(rel) else {
+        return true;
+    };
+    parse_sql_version_segments(&file_ver).is_none_or(|segs| segs >= min_segs)
 }
 
 pub(super) fn check_migration_file_rules(
@@ -51,18 +104,20 @@ pub(super) fn check_migration_file_rules(
     baseline: Option<&DiffBaseline>,
     cfg: &SqlConfig,
     diags: &mut Vec<Diagnostic>,
-) {
+) -> HashSet<String> {
     if cfg.forbid_modify_existing_migrations {
         if let Some(b) = baseline {
             check_immutable_migrations(paths, exclude, snapshot_rel, b, cfg, diags);
         }
     }
     if cfg.forbid_duplicate_migration_versions {
-        check_duplicate_versions(matched_paths, cfg, diags);
+        check_duplicate_versions(matched_paths, cfg, diags)
+    } else {
+        HashSet::new()
     }
 }
 
-fn is_migration_target(
+pub(super) fn is_migration_target(
     rel: &str,
     paths: &GlobSet,
     exclude: &GlobSet,
@@ -124,7 +179,7 @@ fn normalize_version_num(seg: &str) -> String {
     }
 }
 
-fn extract_migration_version(rel: &str) -> Option<String> {
+pub(super) fn extract_migration_version(rel: &str) -> Option<String> {
     let file_name = rel.rsplit('/').next().unwrap_or(rel);
     let stem = file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(file_name);
     let rest = match stem.as_bytes() {
@@ -174,15 +229,20 @@ fn check_duplicate_versions(
     matched_paths: &[String],
     cfg: &SqlConfig,
     diags: &mut Vec<Diagnostic>,
-) {
+) -> HashSet<String> {
     let mut seen: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut flagged: HashSet<String> = HashSet::new();
     for rel in matched_paths {
+        if !file_meets_min_version(rel, cfg) {
+            continue;
+        }
         let Some(ver) = extract_migration_version(rel) else {
             continue;
         };
         let parent = rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("").to_string();
         let key = (parent, ver.clone());
         if let Some(prev) = seen.get(&key) {
+            flagged.insert(rel.clone());
             diags.push(
                 Diagnostic::new(
                     "sql/duplicate-migration-version",
@@ -200,41 +260,63 @@ fn check_duplicate_versions(
             seen.insert(key, rel.clone());
         }
     }
+    flagged
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn check_migration_statement(
     file: &str,
     stmt: &Statement,
     state: &mut FileMigrationState,
+    parsed: &ParsedSqlFile,
     cfg: &SqlConfig,
     emit_diags: bool,
     diags: &mut Vec<Diagnostic>,
 ) {
-    if handle_tx_control(file, stmt, state, cfg, emit_diags, diags) {
+    if handle_tx_control(file, stmt, state, parsed, cfg, emit_diags, diags) {
         return;
     }
     apply_session_settings(stmt, state);
 
     let line = stmt_start_line(stmt);
+    let is_concurrent_drop = matches!(
+        stmt,
+        Statement::Drop {
+            object_type: ObjectType::Index,
+            ..
+        }
+    ) && parsed.is_concurrent_drop_index_ordinal(state.next_drop_index_ordinal());
     if emit_diags {
-        check_tx_and_online_ddl(file, line, stmt, state, cfg, diags);
+        check_tx_and_online_ddl(file, line, stmt, state, is_concurrent_drop, cfg, diags);
+        check_max_altered_tables(file, line, stmt, state, cfg, diags);
         check_dialect_types_and_charset(file, line, stmt, cfg, diags);
     }
 
-    if let Statement::CreateTable(ct) = stmt {
-        if !ct.temporary && ct.partition_of.is_none() {
+    match stmt {
+        Statement::CreateTable(ct) if !ct.temporary && ct.partition_of.is_none() => {
             let key = canonical_table_name(&ct.name);
             if !key.is_empty() {
                 state.tables_created_in_file.insert(key);
             }
         }
+        Statement::CreateIndex(ci) => {
+            if let Some(name) = &ci.name {
+                let ikey = canonical_table_name(name);
+                if !ikey.is_empty() {
+                    state.indexes_created_in_file.insert(ikey);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_tx_control(
     file: &str,
     stmt: &Statement,
     state: &mut FileMigrationState,
+    parsed: &ParsedSqlFile,
     cfg: &SqlConfig,
     emit_diags: bool,
     diags: &mut Vec<Diagnostic>,
@@ -247,7 +329,7 @@ fn handle_tx_control(
                 let prev = state.in_transaction;
                 state.enter_transaction();
                 for inner in statements {
-                    check_migration_statement(file, inner, state, cfg, emit_diags, diags);
+                    check_migration_statement(file, inner, state, parsed, cfg, emit_diags, diags);
                 }
                 if !prev {
                     state.exit_transaction();
@@ -279,13 +361,13 @@ fn end_or_chain_tx(state: &mut FileMigrationState, chain: bool) {
 
 fn apply_session_settings(stmt: &Statement, state: &mut FileMigrationState) {
     match stmt {
-        Statement::Set(set_stmt) => update_lock_timeout_state(set_stmt, state),
-        Statement::Reset(reset_stmt) => apply_reset_lock_timeout(reset_stmt, state),
+        Statement::Set(set_stmt) => update_timeout_state(set_stmt, state),
+        Statement::Reset(reset_stmt) => apply_reset_timeout(reset_stmt, state),
         _ => {}
     }
 }
 
-fn update_lock_timeout_state(set_stmt: &Set, state: &mut FileMigrationState) {
+fn update_timeout_state(set_stmt: &Set, state: &mut FileMigrationState) {
     let Set::SingleAssignment {
         scope,
         variable,
@@ -295,29 +377,48 @@ fn update_lock_timeout_state(set_stmt: &Set, state: &mut FileMigrationState) {
     else {
         return;
     };
-    if canonical_table_name(variable) != "lock_timeout" {
+    let name = canonical_table_name(variable);
+    let is_lock = name == "lock_timeout";
+    let is_stmt = name == "statement_timeout";
+    if !is_lock && !is_stmt {
         return;
     }
     let active = values.first().is_some_and(is_nonzero_timeout_expr);
-    if matches!(scope, Some(ContextModifier::Local)) {
-        if state.in_transaction {
+    let is_local = matches!(scope, Some(ContextModifier::Local));
+    if is_local && !state.in_local_tx_scope() {
+        return;
+    }
+    if is_lock {
+        if is_local {
             state.local_lock_timeout = Some(active);
+        } else {
+            state.session_lock_timeout = active;
+            state.local_lock_timeout = None;
         }
+    } else if is_local {
+        state.local_statement_timeout = Some(active);
     } else {
-        state.session_lock_timeout = active;
-        state.local_lock_timeout = None;
+        state.session_statement_timeout = active;
+        state.local_statement_timeout = None;
     }
 }
 
-fn apply_reset_lock_timeout(reset_stmt: &ResetStatement, state: &mut FileMigrationState) {
-    let resets_lock = match &reset_stmt.reset {
-        Reset::ALL => true,
-        Reset::ConfigurationParameter(name) => canonical_table_name(name) == "lock_timeout",
-        Reset::SessionAuthorization => false,
+fn apply_reset_timeout(reset_stmt: &ResetStatement, state: &mut FileMigrationState) {
+    let (reset_lock, reset_stmt_to) = match &reset_stmt.reset {
+        Reset::ALL => (true, true),
+        Reset::ConfigurationParameter(name) => {
+            let key = canonical_table_name(name);
+            (key == "lock_timeout", key == "statement_timeout")
+        }
+        Reset::SessionAuthorization => (false, false),
     };
-    if resets_lock {
+    if reset_lock {
         state.session_lock_timeout = false;
         state.local_lock_timeout = None;
+    }
+    if reset_stmt_to {
+        state.session_statement_timeout = false;
+        state.local_statement_timeout = None;
     }
 }
 
@@ -342,19 +443,21 @@ fn is_nonzero_timeout_expr(expr: &Expr) -> bool {
     digits.parse::<f64>().is_ok_and(|v| v > 0.0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_tx_and_online_ddl(
     file: &str,
     line: usize,
     stmt: &Statement,
     state: &mut FileMigrationState,
+    is_concurrent_drop: bool,
     cfg: &SqlConfig,
     diags: &mut Vec<Diagnostic>,
 ) {
     if cfg.check_transaction_safety {
-        check_transaction_safety(file, line, stmt, state, cfg, diags);
+        check_transaction_safety(file, line, stmt, state, is_concurrent_drop, cfg, diags);
     }
     if cfg.dialect == SqlDialectKind::Postgresql {
-        check_pg_online_ddl(file, line, stmt, state, cfg, diags);
+        check_pg_online_ddl(file, line, stmt, state, is_concurrent_drop, cfg, diags);
     }
 }
 
@@ -378,11 +481,13 @@ fn is_dml_stmt(stmt: &Statement) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_transaction_safety(
     file: &str,
     line: usize,
     stmt: &Statement,
     state: &mut FileMigrationState,
+    is_concurrent_drop: bool,
     cfg: &SqlConfig,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -390,8 +495,8 @@ fn check_transaction_safety(
         return;
     }
     if cfg.dialect == SqlDialectKind::Postgresql {
-        if let Statement::CreateIndex(ci) = stmt {
-            if ci.concurrently {
+        match stmt {
+            Statement::CreateIndex(ci) if ci.concurrently => {
                 diags.push(
                     Diagnostic::new(
                         "sql/concurrent-in-transaction",
@@ -407,6 +512,28 @@ fn check_transaction_safety(
                     .with_hint("Move `CREATE INDEX CONCURRENTLY` outside `BEGIN ... COMMIT`."),
                 );
             }
+            Statement::Drop {
+                object_type: ObjectType::Index,
+                names,
+                ..
+            } if is_concurrent_drop => {
+                let targets: Vec<String> = names.iter().map(display_object_name).collect();
+                diags.push(
+                    Diagnostic::new(
+                        "sql/concurrent-in-transaction",
+                        EngineKind::Sql,
+                        cfg.severity,
+                        file,
+                        line,
+                        format!(
+                            "`DROP INDEX CONCURRENTLY {}` cannot run inside a transaction block",
+                            targets.join(", ")
+                        ),
+                    )
+                    .with_hint("Move `DROP INDEX CONCURRENTLY` outside `BEGIN ... COMMIT`."),
+                );
+            }
+            _ => {}
         }
     } else if cfg.dialect == SqlDialectKind::Mysql {
         let ddl = is_non_temp_ddl(stmt);

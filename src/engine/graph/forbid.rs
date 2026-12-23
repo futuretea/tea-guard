@@ -9,36 +9,68 @@ type CompiledTarget<'a> = (&'a str, Option<GlobMatcher>);
 fn matches_forbid_target(
     target: &ImportTarget,
     from_file: &str,
+    raw_specifier: &str,
     entries: &[CompiledTarget<'_>],
 ) -> bool {
     match target {
-        ImportTarget::External(name) => {
-            let lang = Language::from_path(from_file);
-            let allow_dot = matches!(
-                lang,
-                Some(
-                    Language::Java
-                        | Language::Kotlin
-                        | Language::Scala
-                        | Language::Python
-                        | Language::CSharp
-                        | Language::Lua
-                        | Language::Swift
-                )
-            );
-            let allow_colon = matches!(lang, Some(Language::Rust | Language::Cpp | Language::Ruby));
-            entries.iter().any(|(pat, g)| {
-                name == pat
-                    || name.starts_with(&format!("{pat}/"))
-                    || (allow_dot && name.starts_with(&format!("{pat}.")))
-                    || (allow_colon && name.starts_with(&format!("{pat}::")))
-                    || g.as_ref().is_some_and(|m| m.is_match(name))
-            })
-        }
-        ImportTarget::InternalFile(_) | ImportTarget::InternalPackage(_) => entries
-            .iter()
-            .any(|(_, g)| g.as_ref().is_some_and(|m| matches_internal(target, |p| m.is_match(p)))),
+        ImportTarget::External(name) => matches_external_specifier(name, from_file, entries),
+        ImportTarget::InternalFile(_) | ImportTarget::InternalPackage(_) => entries.iter().any(
+            |(pat, g)| {
+                g.as_ref()
+                    .is_some_and(|m| matches_internal(target, |p| m.is_match(p)))
+                    || matches_workspace_specifier(raw_specifier, pat, g.as_ref())
+            },
+        ),
     }
+}
+
+fn matches_external_specifier(
+    name: &str,
+    from_file: &str,
+    entries: &[CompiledTarget<'_>],
+) -> bool {
+    let lang = Language::from_path(from_file);
+    let allow_dot = matches!(
+        lang,
+        Some(
+            Language::Java
+                | Language::Kotlin
+                | Language::Scala
+                | Language::Python
+                | Language::CSharp
+                | Language::Lua
+                | Language::Swift
+        )
+    );
+    let allow_colon = matches!(lang, Some(Language::Rust | Language::Cpp | Language::Ruby));
+    entries.iter().any(|(pat, g)| {
+        name == *pat
+            || name.starts_with(&format!("{pat}/"))
+            || (allow_dot && name.starts_with(&format!("{pat}.")))
+            || (allow_colon && name.starts_with(&format!("{pat}::")))
+            || g.as_ref().is_some_and(|m| m.is_match(name))
+    })
+}
+
+fn matches_workspace_specifier(
+    raw_specifier: &str,
+    pat: &str,
+    glob: Option<&GlobMatcher>,
+) -> bool {
+    if raw_specifier.is_empty() || raw_specifier.starts_with('.') || pat.starts_with('.') {
+        return false;
+    }
+    if pat.starts_with('@') {
+        return raw_specifier == pat
+            || raw_specifier.starts_with(&format!("{pat}/"))
+            || glob.is_some_and(|m| m.is_match(raw_specifier));
+    }
+    if !pat.contains('/') {
+        return raw_specifier == pat
+            || raw_specifier.starts_with(&format!("{pat}/"))
+            || glob.is_some_and(|m| m.is_match(raw_specifier));
+    }
+    !pat.contains("**") && (raw_specifier == pat || raw_specifier.starts_with(&format!("{pat}/")))
 }
 
 fn edge_src_node(edge: &ImportEdge) -> String {
@@ -95,7 +127,7 @@ pub(super) fn check_forbid_imports(
             if !from.is_match(&edge.from_file) || except.is_match(&edge.from_file) {
                 continue;
             }
-            if !matches_forbid_target(&edge.target, &edge.from_file, &to_entries) {
+            if !matches_forbid_target(&edge.target, &edge.from_file, &edge.raw_specifier, &to_entries) {
                 continue;
             }
             let Some(hits) = edge_matches_rule_filters(rule, edge) else {
@@ -233,7 +265,12 @@ fn bfs_forbidden_path<'a>(
             }
             let anchor = first_hop.unwrap_or((edge.from_file.as_str(), edge.line));
             if chain.len() >= 2
-                && matches_forbid_target(&edge.target, &edge.from_file, to_entries)
+                && matches_forbid_target(
+                    &edge.target,
+                    &edge.from_file,
+                    &edge.raw_specifier,
+                    to_entries,
+                )
                 && edge_matches_rule_filters(rule, edge).is_some()
             {
                 let mut full = chain.clone();

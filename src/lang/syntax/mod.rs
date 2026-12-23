@@ -1,4 +1,5 @@
 mod tsconfig;
+mod workspace;
 
 pub(crate) use tsconfig::TsResolverConfig;
 

@@ -29,7 +29,7 @@ graph:
           paths:
             - "src/engine/class/**"
             - "src/engine/co_change.rs"
-            - "src/engine/docs.rs"
+            - "src/engine/docs/**"
             - "src/engine/graph/**"
             - "src/engine/openapi/**"
             - "src/engine/pattern/**"
@@ -51,7 +51,7 @@ graph:
       from:
         - "src/engine/class/**"
         - "src/engine/co_change.rs"
-        - "src/engine/docs.rs"
+        - "src/engine/docs/**"
         - "src/engine/graph/**"
         - "src/engine/openapi/**"
         - "src/engine/pattern/**"
@@ -80,6 +80,9 @@ docs:
     - "CONTRIBUTING.md"
     - "SECURITY.md"
     - "docs/**/*.md"
+  ignore_patterns:
+    - "docs/broken-path"
+    - "docs/local-path-link"
 
 co_change:
   - id: release-version-sync
@@ -109,7 +112,7 @@ pattern:
         - "src/lang/**"
         - "src/engine/class/**"
         - "src/engine/co_change.rs"
-        - "src/engine/docs.rs"
+        - "src/engine/docs/**"
         - "src/engine/graph/**"
         - "src/engine/openapi/**"
         - "src/engine/size/**"

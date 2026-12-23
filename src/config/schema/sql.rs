@@ -53,6 +53,9 @@ pub(crate) struct RawSqlConfig {
     pub(crate) paths: Vec<String>,
     #[serde(default)]
     pub(crate) exclude: Vec<String>,
+    #[serde(default)]
+    pub(crate) min_version: Option<String>,
+    pub(crate) implicit_transaction: Option<bool>,
     pub(crate) forbid_destructive_ddl: Option<bool>,
     pub(crate) forbid_unqualified_dml: Option<bool>,
     pub(crate) require_if_not_exists: Option<bool>,
@@ -65,6 +68,7 @@ pub(crate) struct RawSqlConfig {
     pub(crate) check_foreign_key_integrity: Option<bool>,
     pub(crate) require_foreign_key_index: Option<bool>,
     pub(crate) forbid_cascade_delete: Option<bool>,
+    pub(crate) forbid_cascade_update: Option<bool>,
     pub(crate) forbid_redundant_indexes: Option<bool>,
     pub(crate) forbid_fk_cycles: Option<bool>,
     pub(crate) forbid_check_constraints: Option<bool>,
@@ -75,9 +79,15 @@ pub(crate) struct RawSqlConfig {
     pub(crate) multi_tenant: Option<SqlMultiTenantConfig>,
     pub(crate) forbid_modify_existing_migrations: Option<bool>,
     pub(crate) forbid_duplicate_migration_versions: Option<bool>,
+    pub(crate) require_down_migration: Option<bool>,
     pub(crate) check_transaction_safety: Option<bool>,
     pub(crate) require_concurrent_index: Option<bool>,
+    pub(crate) require_concurrent_drop_index: Option<bool>,
+    pub(crate) require_single_statement_concurrent_index: Option<bool>,
     pub(crate) require_lock_timeout: Option<bool>,
+    pub(crate) require_statement_timeout: Option<bool>,
+    #[serde(default)]
+    pub(crate) max_altered_tables_per_migration: Option<usize>,
     pub(crate) require_not_valid_constraints: Option<bool>,
     pub(crate) forbid_table_rewrite_ddl: Option<bool>,
     pub(crate) require_utf8mb4: Option<bool>,
@@ -101,6 +111,10 @@ pub struct SqlConfig {
     #[serde(default)]
     pub exclude: Vec<String>,
     #[serde(default)]
+    pub min_version: Option<String>,
+    #[serde(default)]
+    pub implicit_transaction: bool,
+    #[serde(default)]
     pub forbid_destructive_ddl: bool,
     #[serde(default)]
     pub forbid_unqualified_dml: bool,
@@ -123,6 +137,8 @@ pub struct SqlConfig {
     #[serde(default)]
     pub forbid_cascade_delete: bool,
     #[serde(default)]
+    pub forbid_cascade_update: bool,
+    #[serde(default)]
     pub forbid_redundant_indexes: bool,
     #[serde(default)]
     pub forbid_fk_cycles: bool,
@@ -139,11 +155,21 @@ pub struct SqlConfig {
     #[serde(default)]
     pub forbid_duplicate_migration_versions: bool,
     #[serde(default)]
+    pub require_down_migration: bool,
+    #[serde(default)]
     pub check_transaction_safety: bool,
     #[serde(default)]
     pub require_concurrent_index: bool,
     #[serde(default)]
+    pub require_concurrent_drop_index: bool,
+    #[serde(default)]
+    pub require_single_statement_concurrent_index: bool,
+    #[serde(default)]
     pub require_lock_timeout: bool,
+    #[serde(default)]
+    pub require_statement_timeout: bool,
+    #[serde(default)]
+    pub max_altered_tables_per_migration: Option<usize>,
     #[serde(default)]
     pub require_not_valid_constraints: bool,
     #[serde(default)]
@@ -169,6 +195,8 @@ impl Default for SqlConfig {
             dialect: SqlDialectKind::Generic,
             paths: Vec::new(),
             exclude: Vec::new(),
+            min_version: None,
+            implicit_transaction: false,
             forbid_destructive_ddl: false,
             forbid_unqualified_dml: false,
             require_if_not_exists: false,
@@ -180,6 +208,7 @@ impl Default for SqlConfig {
             check_foreign_key_integrity: false,
             require_foreign_key_index: false,
             forbid_cascade_delete: false,
+            forbid_cascade_update: false,
             forbid_redundant_indexes: false,
             forbid_fk_cycles: false,
             forbid_check_constraints: false,
@@ -188,9 +217,14 @@ impl Default for SqlConfig {
             multi_tenant: None,
             forbid_modify_existing_migrations: false,
             forbid_duplicate_migration_versions: false,
+            require_down_migration: false,
             check_transaction_safety: false,
             require_concurrent_index: false,
+            require_concurrent_drop_index: false,
+            require_single_statement_concurrent_index: false,
             require_lock_timeout: false,
+            require_statement_timeout: false,
+            max_altered_tables_per_migration: None,
             require_not_valid_constraints: false,
             forbid_table_rewrite_ddl: false,
             require_utf8mb4: false,
@@ -259,6 +293,8 @@ pub(crate) fn resolve_sql(raw: RawSqlConfig) -> SqlConfig {
         dialect,
         paths: raw.paths,
         exclude: raw.exclude,
+        min_version: raw.min_version,
+        implicit_transaction: raw.implicit_transaction.unwrap_or(base.implicit_transaction),
         forbid_destructive_ddl: raw.forbid_destructive_ddl.unwrap_or(base.forbid_destructive_ddl),
         forbid_unqualified_dml: raw.forbid_unqualified_dml.unwrap_or(base.forbid_unqualified_dml),
         require_if_not_exists: raw.require_if_not_exists.unwrap_or(base.require_if_not_exists),
@@ -276,6 +312,7 @@ pub(crate) fn resolve_sql(raw: RawSqlConfig) -> SqlConfig {
             .require_foreign_key_index
             .unwrap_or(base.require_foreign_key_index),
         forbid_cascade_delete: raw.forbid_cascade_delete.unwrap_or(base.forbid_cascade_delete),
+        forbid_cascade_update: raw.forbid_cascade_update.unwrap_or(base.forbid_cascade_update),
         forbid_redundant_indexes: raw
             .forbid_redundant_indexes
             .unwrap_or(base.forbid_redundant_indexes),
@@ -294,13 +331,26 @@ pub(crate) fn resolve_sql(raw: RawSqlConfig) -> SqlConfig {
         forbid_duplicate_migration_versions: raw
             .forbid_duplicate_migration_versions
             .unwrap_or(base.forbid_duplicate_migration_versions),
+        require_down_migration: raw.require_down_migration.unwrap_or(base.require_down_migration),
         check_transaction_safety: raw
             .check_transaction_safety
             .unwrap_or(base.check_transaction_safety),
         require_concurrent_index: raw
             .require_concurrent_index
             .unwrap_or(base.require_concurrent_index),
+        require_concurrent_drop_index: raw
+            .require_concurrent_drop_index
+            .unwrap_or(base.require_concurrent_drop_index),
+        require_single_statement_concurrent_index: raw
+            .require_single_statement_concurrent_index
+            .unwrap_or(base.require_single_statement_concurrent_index),
         require_lock_timeout: raw.require_lock_timeout.unwrap_or(base.require_lock_timeout),
+        require_statement_timeout: raw
+            .require_statement_timeout
+            .unwrap_or(base.require_statement_timeout),
+        max_altered_tables_per_migration: raw
+            .max_altered_tables_per_migration
+            .or(base.max_altered_tables_per_migration),
         require_not_valid_constraints: raw
             .require_not_valid_constraints
             .unwrap_or(base.require_not_valid_constraints),
@@ -314,4 +364,23 @@ pub(crate) fn resolve_sql(raw: RawSqlConfig) -> SqlConfig {
         schema_snapshot: raw.schema_snapshot,
         severity: raw.severity.unwrap_or(Severity::Error),
     }
+}
+
+/// Parse a SQL migration version string (e.g. `"114"`, `"v001_02"`, `"2026.01.15"`) into
+/// numeric segments for deterministic, non-lexicographic version ordering (`"99" < "114"`).
+pub fn parse_sql_version_segments(raw: &str) -> Option<Vec<u128>> {
+    let trimmed = raw.trim();
+    let rest = match trimmed.as_bytes() {
+        [b'V' | b'v', next, ..] if next.is_ascii_digit() => &trimmed[1..],
+        [first, ..] if first.is_ascii_digit() => trimmed,
+        _ => return None,
+    };
+    let mut parts = Vec::new();
+    for seg in rest.split(['_', '-', '.']) {
+        if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        parts.push(seg.parse::<u128>().ok()?);
+    }
+    (!parts.is_empty()).then_some(parts)
 }

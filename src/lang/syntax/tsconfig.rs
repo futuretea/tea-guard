@@ -1,3 +1,4 @@
+use super::workspace::TsWorkspaceIndex;
 use super::{join_rel_path, parent_dir};
 use crate::config::{resolve_confined_file, resolve_confined_rel_path, TypeScriptLangConfig};
 use crate::model::{normalize_rel_path, AppError};
@@ -42,6 +43,7 @@ pub(crate) struct TsResolverConfig {
     explicit: Option<TsScopeConfig>,
     /// Auto-discovered tsconfig scopes as `(dir_prefix, config)`, sorted longest prefix first.
     scoped: Vec<(String, TsScopeConfig)>,
+    pub(crate) workspace: TsWorkspaceIndex,
 }
 
 impl TsResolverConfig {
@@ -50,6 +52,7 @@ impl TsResolverConfig {
         scanned_files: &HashSet<String>,
         cfg: &TypeScriptLangConfig,
     ) -> Result<Self, AppError> {
+        let workspace = TsWorkspaceIndex::load(repo_root, scanned_files)?;
         if let Some(rel) = &cfg.tsconfig {
             let path = resolve_confined_rel_path(
                 repo_root,
@@ -62,6 +65,7 @@ impl TsResolverConfig {
             return Ok(Self {
                 explicit: Some(scope),
                 scoped: Vec::new(),
+                workspace,
             });
         }
 
@@ -104,6 +108,7 @@ impl TsResolverConfig {
         Ok(Self {
             explicit: None,
             scoped,
+            workspace,
         })
     }
 

@@ -354,6 +354,8 @@ impl LineRange {
 #[derive(Debug, Clone, Default)]
 pub struct DiffBaseline {
     pub base_ref: String,
+    pub base_tip_ref: Option<String>,
+    pub base_tip_files: Option<BTreeSet<String>>,
     pub is_git_repo: bool,
     pub has_commits: bool,
     pub changed_files: BTreeSet<String>,

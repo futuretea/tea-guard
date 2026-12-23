@@ -15,7 +15,10 @@ pub use governance::{
 };
 pub use openapi::{OpenApiConfig, OpenApiGroupConfig};
 pub use rules::*;
-pub use sql::{SqlConfig, SqlDialectKind, SqlMultiTenantConfig, SqlPresetKind, SqlRequiredIndex};
+pub use sql::{
+    parse_sql_version_segments, SqlConfig, SqlDialectKind, SqlMultiTenantConfig, SqlPresetKind,
+    SqlRequiredIndex,
+};
 
 use crate::model::{AppError, Severity};
 use globset::GlobBuilder;

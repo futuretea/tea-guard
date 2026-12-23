@@ -1,3 +1,7 @@
+mod links;
+#[cfg(test)]
+mod tests;
+
 use crate::config::DocsConfig;
 use crate::model::{
     normalize_rel_path, sort_diagnostics, AppError, Diagnostic, EngineKind, FileSnapshot,
@@ -27,9 +31,6 @@ pub fn run_docs(
     let exclude = compile_glob_set(&cfg.exclude, "docs.exclude")?;
     let ignore_patterns = compile_glob_set(&cfg.ignore_patterns, "docs.ignore_patterns")?;
     let roots = resolve_roots(repo_root, &cfg.roots);
-    if roots.is_empty() {
-        return Ok(Vec::new());
-    }
 
     let (known_files, known_dirs) = build_known_sets(files);
     let canon_root = std::fs::canonicalize(repo_root).ok();
@@ -162,31 +163,74 @@ fn check_doc_file(
         }
         let line_no = idx + 1;
         let mut seen_on_line = HashSet::new();
-        for raw_token in extract_inline_code_spans(line) {
-            let Some(candidate) = normalize_candidate_path(raw_token, roots) else {
-                continue;
-            };
-            if ignore_patterns.is_match(&candidate) || !seen_on_line.insert(candidate.clone()) {
-                continue;
-            }
-            let exists = path_exists(repo_root, canon_root, &candidate, known_files, known_dirs)
-                || strip_uppercase_symbol_dir(&candidate).is_some_and(|dir| {
-                    known_dirs.contains(dir) || confined_disk_exists(repo_root, canon_root, dir)
-                });
-            if !exists {
-                diags.push(
-                    Diagnostic::new(
-                        "docs/broken-path",
-                        EngineKind::Docs,
-                        Severity::Error,
-                        rel_doc,
-                        line_no,
-                        format!("Broken repository path reference '{raw_token}' (resolved '{candidate}')"),
-                    )
-                    .with_why("Stale paths in docs, AGENTS.md, or project skills mislead agents and developers.")
-                    .with_hint("Update or remove the broken path, or exclude archived docs under `docs.exclude`."),
-                );
-            }
+        if !roots.is_empty() {
+            check_inline_backtick_paths(
+                repo_root,
+                canon_root,
+                rel_doc,
+                line,
+                line_no,
+                roots,
+                ignore_patterns,
+                known_files,
+                known_dirs,
+                &mut seen_on_line,
+                diags,
+            );
+        }
+        links::check_markdown_links(
+            repo_root,
+            canon_root,
+            rel_doc,
+            line,
+            line_no,
+            ignore_patterns,
+            known_files,
+            known_dirs,
+            &mut seen_on_line,
+            diags,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_inline_backtick_paths(
+    repo_root: &Path,
+    canon_root: Option<&Path>,
+    rel_doc: &str,
+    line: &str,
+    line_no: usize,
+    roots: &[String],
+    ignore_patterns: &GlobSet,
+    known_files: &HashSet<String>,
+    known_dirs: &HashSet<String>,
+    seen_on_line: &mut HashSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for raw_token in extract_inline_code_spans(line) {
+        let Some(candidate) = normalize_candidate_path(raw_token, roots) else {
+            continue;
+        };
+        if ignore_patterns.is_match(&candidate) || !seen_on_line.insert(candidate.clone()) {
+            continue;
+        }
+        let exists = path_exists(repo_root, canon_root, &candidate, known_files, known_dirs)
+            || strip_uppercase_symbol_dir(&candidate).is_some_and(|dir| {
+                known_dirs.contains(dir) || confined_disk_exists(repo_root, canon_root, dir)
+            });
+        if !exists {
+            diags.push(
+                Diagnostic::new(
+                    "docs/broken-path",
+                    EngineKind::Docs,
+                    Severity::Error,
+                    rel_doc,
+                    line_no,
+                    format!("Broken repository path reference '{raw_token}' (resolved '{candidate}')"),
+                )
+                .with_why("Stale paths in docs, AGENTS.md, or project skills mislead agents and developers.")
+                .with_hint("Update or remove the broken path, or exclude archived docs under `docs.exclude`."),
+            );
         }
     }
 }
@@ -318,7 +362,7 @@ fn normalize_candidate_path(raw: &str, roots: &[String]) -> Option<String> {
     matches_root.then_some(norm)
 }
 
-fn path_exists(
+pub(super) fn path_exists(
     repo_root: &Path,
     canon_root: Option<&Path>,
     candidate: &str,
@@ -340,7 +384,7 @@ fn strip_uppercase_symbol_dir(candidate: &str) -> Option<&str> {
     None
 }
 
-fn confined_disk_exists(repo_root: &Path, canon_root: Option<&Path>, rel: &str) -> bool {
+pub(super) fn confined_disk_exists(repo_root: &Path, canon_root: Option<&Path>, rel: &str) -> bool {
     let Some(canon_root) = canon_root else {
         return false;
     };
@@ -366,89 +410,4 @@ fn confined_disk_exists(repo_root: &Path, canon_root: Option<&Path>, rel: &str) 
         }
     }
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    fn snap(rel: &str, content: &str) -> FileSnapshot {
-        FileSnapshot {
-            rel_path: rel.into(),
-            content: content.into(),
-            line_count: content.lines().count(),
-        }
-    }
-
-    #[test]
-    fn detects_broken_paths_skips_fences_and_ignores_non_root_tokens() {
-        let dir = TempDir::new().unwrap();
-        std::fs::create_dir_all(dir.path().join("src/core")).unwrap();
-        std::fs::create_dir_all(dir.path().join("docs/archive")).unwrap();
-        std::fs::write(dir.path().join("src/core/app.ts"), "export const x = 1;\n").unwrap();
-
-        let readme = concat!(
-            "Valid file `src/core/app.ts:1-5` and dir `src/core/` and anchor `./src/core/app.ts#L2`.\n",
-            "Valid Go pkg symbol `src/core.Session` and ellipsis `src/core/...`.\n",
-            "Non-path prose `application/json`, `v1/secrets`, `https://example.com/src/missing.ts`, `src/*.ts`.\n",
-            "Broken ref `src/core/deleted.ts:42`, broken Go pkg `src/deleted_pkg.Session`, and ignored `src/example/demo.ts`.\n",
-            "```bash\n",
-            "echo `src/core/inside_fence.ts`\n",
-            "```\n",
-            "~~~\n",
-            "`src/core/inside_tilde.ts`\n",
-            "~~~\n",
-            "Second broken `src/old/gone.ts`.\n",
-        );
-        let archived = "Archived broken `src/core/very_old.ts`.\n";
-        let files = vec![
-            snap("src/core/app.ts", "export const x = 1;\n"),
-            snap("README.md", readme),
-            snap("docs/archive/old.md", archived),
-        ];
-        let cfg = DocsConfig {
-            paths: vec!["README.md".into(), "docs/**/*.md".into()],
-            exclude: vec!["docs/archive/**".into()],
-            roots: vec![],
-            ignore_patterns: vec!["src/example/**".into()],
-        };
-
-        let diags = run_docs(dir.path(), &cfg, &files).unwrap();
-        assert_eq!(diags.len(), 3, "got: {diags:?}");
-        assert_eq!((diags[0].file.as_str(), diags[0].line), ("README.md", 4));
-        assert!(diags[0].message.contains("src/core/deleted.ts"));
-        assert_eq!((diags[1].file.as_str(), diags[1].line), ("README.md", 4));
-        assert!(diags[1].message.contains("src/deleted_pkg.Session"));
-        assert_eq!((diags[2].file.as_str(), diags[2].line), ("README.md", 11));
-        assert!(diags[2].message.contains("src/old/gone.ts"));
-
-        let matches = collect_rule_matches(
-            &cfg,
-            &["README.md".into(), "docs/archive/old.md".into()],
-        );
-        assert_eq!(matches[0].matched_files, 1);
-        assert_eq!(matches[1].matched_files, 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlink_escaping_repo_is_treated_as_missing() {
-        use std::os::unix::fs::symlink;
-        let outside = TempDir::new().unwrap();
-        let secret = outside.path().join("host.txt");
-        std::fs::write(&secret, "secret").unwrap();
-
-        let repo = TempDir::new().unwrap();
-        std::fs::create_dir_all(repo.path().join("src")).unwrap();
-        symlink(&secret, repo.path().join("src/escape.txt")).unwrap();
-
-        let files = vec![snap("README.md", "See `src/escape.txt`.\n")];
-        let cfg = DocsConfig {
-            paths: vec!["README.md".into()],
-            ..Default::default()
-        };
-        let diags = run_docs(repo.path(), &cfg, &files).unwrap();
-        assert_eq!(diags.len(), 1, "escaping symlink must not count as existing: {diags:?}");
-    }
 }
