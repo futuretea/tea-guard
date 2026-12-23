@@ -83,6 +83,9 @@ docs:
   ignore_patterns:
     - "docs/broken-path"
     - "docs/local-path-link"
+    - "docs/unrendered-bold"
+    - "docs/coverage/**"
+    - "docs/coverage-stale-allowlist/**"
 
 co_change:
   - id: release-version-sync

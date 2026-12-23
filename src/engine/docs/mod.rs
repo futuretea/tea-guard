@@ -1,6 +1,11 @@
+mod bold;
+mod comment_mask;
+mod coverage;
 mod links;
 #[cfg(test)]
 mod tests;
+
+pub use coverage::run_coverage;
 
 use crate::config::DocsConfig;
 use crate::model::{
@@ -50,6 +55,7 @@ pub fn run_docs(
             &ignore_patterns,
             &known_files,
             &known_dirs,
+            cfg.check_unrendered_bold,
             &mut diags,
         );
     }
@@ -61,7 +67,8 @@ pub fn run_docs(
 pub fn collect_rule_matches(cfg: &DocsConfig, file_paths: &[String]) -> Vec<RuleMatchCount> {
     let exclude = compile_glob_set(&cfg.exclude, "docs.exclude").ok();
     let norm: Vec<String> = file_paths.iter().map(|p| normalize_rel_path(p)).collect();
-    cfg.paths
+    let mut out: Vec<RuleMatchCount> = cfg
+        .paths
         .iter()
         .map(|pat| {
             let matched_files = GlobBuilder::new(pat)
@@ -85,7 +92,9 @@ pub fn collect_rule_matches(cfg: &DocsConfig, file_paths: &[String]) -> Vec<Rule
                 matched_files,
             }
         })
-        .collect()
+        .collect();
+    out.extend(coverage::collect_coverage_rule_matches(cfg, &norm));
+    out
 }
 
 fn compile_glob_set(patterns: &[String], field: &str) -> Result<GlobSet, AppError> {
@@ -154,14 +163,19 @@ fn check_doc_file(
     ignore_patterns: &GlobSet,
     known_files: &HashSet<String>,
     known_dirs: &HashSet<String>,
+    check_bold: bool,
     diags: &mut Vec<Diagnostic>,
 ) {
+    let fm_end = frontmatter_end_line(content);
     let mut open_fence: Option<(u8, usize)> = None;
     for (idx, line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        if line_no <= fm_end {
+            continue;
+        }
         if update_fence_state(line, &mut open_fence) || open_fence.is_some() {
             continue;
         }
-        let line_no = idx + 1;
         let mut seen_on_line = HashSet::new();
         if !roots.is_empty() {
             check_inline_backtick_paths(
@@ -190,7 +204,24 @@ fn check_doc_file(
             &mut seen_on_line,
             diags,
         );
+        if check_bold {
+            bold::check_unrendered_bold(rel_doc, line, line_no, diags);
+        }
     }
+}
+
+fn frontmatter_end_line(content: &str) -> usize {
+    let mut lines = content.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return 0;
+    }
+    for (idx, line) in lines.enumerate() {
+        let t = line.trim();
+        if t == "---" || t == "..." {
+            return idx + 2;
+        }
+    }
+    0
 }
 
 #[allow(clippy::too_many_arguments)]

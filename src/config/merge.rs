@@ -3,10 +3,11 @@ use super::schema::governance::{RawBaselineConfig, RawGovernanceConfig};
 use super::schema::openapi::RawOpenApiConfig;
 use super::schema::sql::RawSqlConfig;
 use super::schema::{
-    AssetBudgetRule, CLangConfig, ClassArchRule, CoChangeRule, DocsConfig, ExtendsEntry, GoLangConfig,
-    GraphConfig, LanguagesConfig, LockedConfig, PatternConfig, PluginConfig, PrimitiveRule,
-    PythonLangConfig, RadarConfig, SizeOverride, SourceRootsLangConfig, StructureConfig,
-    SwiftLangConfig, TypeScriptLangConfig,
+    AssetBudgetRule, CLangConfig, ClassArchRule, CoChangeRule, DocsCoverageRule, ExtendsEntry,
+    GoLangConfig, GraphConfig, LanguagesConfig, LockedConfig, PatternConfig, PluginConfig,
+    PrimitiveRule, PythonLangConfig, RadarConfig, RawDocsConfig, RawStructureConfig,
+    RawWorkspaceDepsConfig, SizeOverride, SourceRootsLangConfig, SwiftLangConfig,
+    TypeScriptLangConfig,
 };
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -54,9 +55,9 @@ pub(super) struct RawConfig {
     #[serde(default)]
     pub(super) pattern: PatternConfig,
     #[serde(default)]
-    pub(super) structure: Option<StructureConfig>,
+    pub(super) structure: Option<RawStructureConfig>,
     #[serde(default)]
-    pub(super) docs: Option<DocsConfig>,
+    pub(super) docs: Option<RawDocsConfig>,
     #[serde(default)]
     pub(super) co_change: Vec<CoChangeRule>,
     #[serde(default)]
@@ -242,15 +243,34 @@ fn merge_raw_size(
     }
 }
 
-fn merge_structure(
-    parent: Option<StructureConfig>,
-    child: Option<StructureConfig>,
-) -> Option<StructureConfig> {
+fn merge_workspace_deps(
+    parent: Option<RawWorkspaceDepsConfig>,
+    child: Option<RawWorkspaceDepsConfig>,
+) -> Option<RawWorkspaceDepsConfig> {
     match (parent, child) {
         (None, None) => None,
         (Some(p), None) => Some(p),
         (None, Some(c)) => Some(c),
-        (Some(p), Some(c)) => Some(StructureConfig {
+        (Some(p), Some(c)) => Some(RawWorkspaceDepsConfig {
+            enabled: c.enabled.or(p.enabled),
+            check_version_drift: c.check_version_drift.or(p.check_version_drift),
+            require_catalog: c.require_catalog.or(p.require_catalog),
+            exclude_workspaces: union_strings(p.exclude_workspaces, c.exclude_workspaces),
+            allowlist: union_strings(p.allowlist, c.allowlist),
+            severity: c.severity.or(p.severity),
+        }),
+    }
+}
+
+fn merge_structure(
+    parent: Option<RawStructureConfig>,
+    child: Option<RawStructureConfig>,
+) -> Option<RawStructureConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(RawStructureConfig {
             paths: if c.paths.is_empty() { p.paths } else { union_strings(p.paths, c.paths) },
             exclude: union_strings(p.exclude, c.exclude),
             forbid_dir_names: union_strings(p.forbid_dir_names, c.forbid_dir_names),
@@ -259,20 +279,26 @@ fn merge_structure(
             max_subdirs_per_dir: c.max_subdirs_per_dir.or(p.max_subdirs_per_dir),
             max_depth: c.max_depth.or(p.max_depth),
             overrides: dedup_extend(p.overrides, c.overrides),
+            workspace_deps: merge_workspace_deps(p.workspace_deps, c.workspace_deps),
         }),
     }
 }
 
-fn merge_docs(parent: Option<DocsConfig>, child: Option<DocsConfig>) -> Option<DocsConfig> {
+fn merge_docs(
+    parent: Option<RawDocsConfig>,
+    child: Option<RawDocsConfig>,
+) -> Option<RawDocsConfig> {
     match (parent, child) {
         (None, None) => None,
         (Some(p), None) => Some(p),
         (None, Some(c)) => Some(c),
-        (Some(p), Some(c)) => Some(DocsConfig {
+        (Some(p), Some(c)) => Some(RawDocsConfig {
             paths: union_strings(p.paths, c.paths),
             exclude: union_strings(p.exclude, c.exclude),
             roots: union_strings(p.roots, c.roots),
             ignore_patterns: union_strings(p.ignore_patterns, c.ignore_patterns),
+            check_unrendered_bold: c.check_unrendered_bold.or(p.check_unrendered_bold),
+            coverage: merge_by_key(p.coverage, c.coverage, |r: &DocsCoverageRule| r.name.clone()),
         }),
     }
 }
@@ -423,6 +449,8 @@ fn merge_governance(
         (None, Some(c)) => Some(c),
         (Some(p), Some(c)) => Some(RawGovernanceConfig {
             on_empty_rule: c.on_empty_rule.or(p.on_empty_rule),
+            on_stale_ignore: c.on_stale_ignore.or(p.on_stale_ignore),
+            on_stale_override: c.on_stale_override.or(p.on_stale_override),
             fixtures_dir: c.fixtures_dir.or(p.fixtures_dir),
         }),
     }

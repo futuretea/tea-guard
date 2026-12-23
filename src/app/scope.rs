@@ -145,6 +145,9 @@ impl ScopeFilter {
         if diag.engine == EngineKind::Structure {
             return if diag.rule_id == "structure/forbid-path" {
                 self.matches_file(&diag.file) || self.matches_dir(&diag.file)
+            } else if diag.rule_id.starts_with("structure/workspace-dep-") {
+                self.matches_file(&diag.file)
+                    || diag.related_files.iter().any(|r| self.matches_file(r))
             } else {
                 self.matches_dir(&diag.file)
             };
@@ -154,6 +157,9 @@ impl ScopeFilter {
                 .related_files
                 .iter()
                 .any(|r| self.matches_baseline_path(r));
+        }
+        if diag.rule_id == "meta/stale-override" {
+            return true;
         }
         if diag.rule_id == "graph/no-cycles" {
             return self.matches_file(&diag.file)

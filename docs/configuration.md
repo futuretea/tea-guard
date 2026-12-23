@@ -24,7 +24,7 @@ This document is the complete reference for `tea-guard.yaml`. Every configuratio
 | `exclude` | list of globs | `[]` | Global repository-relative globs excluded from scanning (in addition to `.gitignore`). |
 | `locked` | object | `{}` | Tamper-resistant governance lock rules for inherited configs. |
 | `baseline` | object | `{}` | External YAML baseline file for legacy findings. |
-| `governance` | object | `{}` | Anti-fake-green settings (`on_empty_rule`, `fixtures_dir`). |
+| `governance` | object | `{}` | Anti-fake-green settings (`on_empty_rule`, `on_stale_ignore`, `on_stale_override`, `fixtures_dir`). |
 | `primitives` | list | `[]` | Single-entry safe primitive wrappers. |
 | `graph` | object | `{}` | Cross-language dependency graph rules. |
 | `structure` | object | `{}` | Directory structure and naming hygiene rules. |
@@ -121,6 +121,8 @@ Prevents silent "fake green" rules that match zero files or never trigger on vio
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `on_empty_rule` | `off` \| `warn` \| `error` | `off` | Emit `meta/empty-rule-match` when a configured rule's globs match 0 repository files (`error` is unsuppressible). |
+| `on_stale_ignore` | `off` \| `warn` \| `error` | `off` | In full-repository checks (`--all` / `tea-guard test`), emit `meta/stale-ignore` for unused or disabled `tea-guard:ignore` directives (`error` is unsuppressible; `co-change/*` stays exempt in `--all`). |
+| `on_stale_override` | `off` \| `warn` \| `error` | `off` | In full-repository checks (`--all` / `tea-guard test`), emit `meta/stale-override` for relaxed `size.overrides` or `structure.overrides` entries that no longer protect any over-limit file/directory (`error` is unsuppressible). |
 | `fixtures_dir` | string | `.tea-guard/tests` | Repository-relative directory (no symlinks) containing `tea-guard test` fixture suites. |
 
 Each rule case under `.tea-guard/tests/<rule_id>/` requires a `fail/` directory (must emit at least one matching diagnostic) and supports an optional (recommended) `pass/` directory (must emit 0 matching diagnostics) plus an optional `case.yaml`:
@@ -215,9 +217,11 @@ primitives:
 
 ### `structure`
 
-Directory hygiene and retired-path tombstones.
+Directory hygiene, retired-path tombstones, and opt-in monorepo workspace dependency governance.
 
-Fields: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths`, `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, and `overrides` (`{ path, max_files, max_subdirs }`).
+Fields: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths`, `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, `overrides` (`{ path, max_files, max_subdirs }`), and `workspace_deps` (`{ enabled, check_version_drift, require_catalog, exclude_workspaces, allowlist, severity }`).
+
+- `workspace_deps` (opt-in, `enabled: false` by default) checks repository-root JS/TS workspaces (`pnpm-workspace.yaml` `catalog`/`catalogs` + `package.json#workspaces`) and repository-root Rust Cargo workspaces (`[workspace]` + `[workspace.dependencies]`) purely in-memory, emitting `structure/workspace-dep-drift`, `structure/workspace-dep-catalog`, and self-expiring `structure/workspace-dep-stale-allowlist`.
 
 ```yaml
 structure:
@@ -230,20 +234,38 @@ structure:
   overrides:
     - path: "src/generated"
       max_files: 50
+  workspace_deps:
+    enabled: true
+    exclude_workspaces: ["apps/mobile"]
+    allowlist: []
 ```
 
 ### `docs`
 
-Opt-in broken repository path and Markdown link/local-path leak checker across documentation and skill files. Runs in both `--diff` and `--all` modes, skipping fenced code blocks and inline code spans (for link checks).
+Opt-in broken repository path, Markdown link/local-path leak, CommonMark unrendered CJK bold, and cross-artifact symbol coverage checker across documentation, manifests, and source files.
 
 - Validates inline backticked repository paths (`docs/broken-path`), Markdown inline links/images/reference definitions resolving to missing or escaping repository paths (`docs/broken-path`), and machine-local links (`file://`, Windows drive paths, `~/...`, and Unix local prefixes like `/Users/`, `/home/`, `/tmp/`) via `docs/local-path-link` while permitting origin-relative web paths like `/docs/intro`.
-- Fields: `paths`, `exclude`, `roots` (auto-inferred from non-hidden top-level repo directories when empty), `ignore_patterns`.
+- `check_unrendered_bold: true` (default `false`) flags closing `**` delimiters after punctuation that run directly into non-whitespace text (e.g. CJK particles), emitting `docs/unrendered-bold`.
+- `coverage` defines declarative cross-artifact symbol coverage rules (`{ name, from, exclude, extract, mask_comments, require_in: [{ paths, pattern }], allowlist, severity, why, hint }`) emitting `docs/coverage/<name>` and self-expiring `docs/coverage-stale-allowlist/<name>`.
+- Fields: `paths`, `exclude`, `roots` (auto-inferred from non-hidden top-level repo directories when empty), `ignore_patterns`, `check_unrendered_bold`, `coverage`.
 
 ```yaml
 docs:
   paths: ["README.md", "AGENTS.md", "docs/**/*.md"]
   exclude: ["docs/archive/**"]
   ignore_patterns: ["src/example/**"]
+  check_unrendered_bold: true
+  coverage:
+    - name: env-vars
+      from: ["server/**/*.go"]
+      exclude: ["**/*_test.go"]
+      extract: 'os\.Getenv\("(APP_[A-Z0-9_]+)"\)'
+      require_in:
+        - paths: [".env.example"]
+          pattern: "(?m)^{symbol}="
+        - paths: ["docker-compose.yml"]
+          pattern: "(?m)^\\s*{symbol}:"
+      allowlist: []
 ```
 
 ### `co_change`

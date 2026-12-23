@@ -1,6 +1,127 @@
+use super::scope::ScopeFilter;
 use crate::config::{EffectiveConfig, EmptyRuleAction};
-use crate::model::{Diagnostic, EngineKind, Severity};
-use std::collections::BTreeMap;
+use crate::engine::{size, structure};
+use crate::lang::ParsedFile;
+use crate::model::{Diagnostic, EngineKind, FileSnapshot, IgnoreDirective, Severity};
+use std::collections::{BTreeMap, HashMap};
+
+fn action_to_severity(action: EmptyRuleAction) -> Option<Severity> {
+    match action {
+        EmptyRuleAction::Off => None,
+        EmptyRuleAction::Warn => Some(Severity::Warn),
+        EmptyRuleAction::Error => Some(Severity::Error),
+    }
+}
+
+/// Emit `meta/stale-ignore` and `meta/stale-override` diagnostics in full-repository checks
+/// (`mode == "all"` or `tea-guard test`) when opted in via `governance.on_stale_*`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn collect_stale_governance_diagnostics(
+    cfg: &EffectiveConfig,
+    files: &[FileSnapshot],
+    parsed_map: &HashMap<&str, &ParsedFile>,
+    raw_diags: &[Diagnostic],
+    ignores: &[IgnoreDirective],
+    scope: Option<&ScopeFilter>,
+    skip_plugins: bool,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    if let Some(sev) = action_to_severity(cfg.governance.on_stale_ignore) {
+        let stale = super::report::collect_stale_ignores(cfg, raw_diags, ignores, skip_plugins);
+        for entry in stale {
+            if scope.is_some_and(|sf| !sf.matches_file(&entry.file)) {
+                continue;
+            }
+            let mut d = Diagnostic::new(
+                "meta/stale-ignore",
+                EngineKind::Meta,
+                sev,
+                &entry.file,
+                entry.line,
+                format!(
+                    "Stale inline ignore for '{}' ({})",
+                    entry.rule_id, entry.reason
+                ),
+            )
+            .with_fingerprint_key(format!(
+                "stale-ignore:{}:{}:{}",
+                entry.file, entry.line, entry.rule_id
+            ))
+            .with_why(
+                "Unused inline ignore directives accumulate as silent bypasses after underlying issues are fixed.",
+            )
+            .with_hint("Remove the obsolete `tea-guard:ignore` comment.");
+            if sev == Severity::Error {
+                d = d.unsuppressible();
+            }
+            out.push(d);
+        }
+    }
+    if let Some(sev) = action_to_severity(cfg.governance.on_stale_override) {
+        let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
+        let mut stale = size::collect_stale_overrides(&cfg.size, files, parsed_map);
+        stale.extend(structure::collect_stale_overrides(&cfg.structure, files));
+        for entry in stale {
+            if scope.is_some_and(|sf| !override_target_in_scope(&entry.target, sf, files)) {
+                continue;
+            }
+            let mut d = Diagnostic::new(
+                "meta/stale-override",
+                EngineKind::Meta,
+                sev,
+                config_file,
+                0,
+                format!(
+                    "Stale {} override '{}' ({})",
+                    entry.engine, entry.target, entry.reason
+                ),
+            )
+            .with_fingerprint_key(format!(
+                "stale-override:{}:{}",
+                entry.engine, entry.target
+            ))
+            .with_related_files(vec![entry.target.clone()])
+            .with_why(
+                "Relaxed size/structure overrides that no longer guard any over-limit code quietly allow future regressions.",
+            )
+            .with_hint("Remove the obsolete override entry from your `tea-guard.yaml`.");
+            if sev == Severity::Error {
+                d = d.unsuppressible();
+            }
+            out.push(d);
+        }
+    }
+    out
+}
+
+fn override_target_in_scope(target: &str, sf: &ScopeFilter, files: &[FileSnapshot]) -> bool {
+    for part in target.split(", ") {
+        let p = part.trim();
+        if sf.matches_file(p) || sf.matches_dir(p) {
+            return true;
+        }
+        let Ok(g) = globset::GlobBuilder::new(p).literal_separator(true).build() else {
+            continue;
+        };
+        let m = g.compile_matcher();
+        for f in files {
+            if !sf.matches_file(&f.rel_path) {
+                continue;
+            }
+            if m.is_match(&f.rel_path) {
+                return true;
+            }
+            let mut cur = f.rel_path.as_str();
+            while let Some((dir, _)) = cur.rsplit_once('/') {
+                if m.is_match(dir) {
+                    return true;
+                }
+                cur = dir;
+            }
+        }
+    }
+    false
+}
 
 fn is_non_rule_entry(engine: EngineKind, rule_id: &str) -> bool {
     engine == EngineKind::Meta
@@ -19,6 +140,14 @@ fn is_rule_disabled(cfg: &EffectiveConfig, engine: EngineKind, rule_id: &str) ->
             .and_then(|rest| rest.split_once('/'))
         {
             return cfg.disabled.contains(&format!("graph/layer/{stack}"));
+        }
+    }
+    if engine == EngineKind::Docs && rule_id.starts_with("docs/coverage/") {
+        if cfg.disabled.contains("docs/coverage") {
+            return true;
+        }
+        if let Some((parent, _)) = rule_id.split_once("/target[") {
+            return cfg.disabled.contains(parent);
         }
     }
     false

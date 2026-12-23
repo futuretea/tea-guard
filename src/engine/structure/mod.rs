@@ -1,5 +1,8 @@
 #[cfg(test)]
 mod tests;
+mod workspace_deps;
+
+pub use workspace_deps::run_workspace_deps;
 
 use crate::config::{StructureConfig, StructureDirOverride};
 use crate::model::{

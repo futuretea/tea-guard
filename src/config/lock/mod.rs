@@ -1,7 +1,7 @@
 mod sections;
 
 use crate::config::schema::{
-    is_known_preset, is_rule_locked, EffectiveConfig, LockedConfig, PrimitiveRule,
+    is_known_preset, is_rule_locked, DocsCoverageRule, EffectiveConfig, LockedConfig, PrimitiveRule,
 };
 use crate::model::AppError;
 use std::collections::{BTreeSet, HashSet};
@@ -32,6 +32,41 @@ pub(crate) fn expand_locked_primitives(locked: &mut LockedConfig, primitives: &[
             if prim.forbid_pattern.is_some() || prim.forbid_query.is_some() {
                 extra.push(format!("pattern/{}", prim.name));
             }
+        }
+    }
+    let mut seen: HashSet<String> = locked.rules.iter().cloned().collect();
+    for r in extra {
+        if seen.insert(r.clone()) {
+            locked.rules.push(r);
+        }
+    }
+}
+
+/// Expand `docs/coverage` / `docs/coverage/<name>` and `docs/coverage-stale-allowlist` lock
+/// entries symmetrically so locking coverage rules also protects their companion stale-allowlist
+/// diagnostics against `disable`, inline ignore, and baseline bypasses.
+pub(crate) fn expand_locked_docs_coverage(
+    locked: &mut LockedConfig,
+    coverage: &[DocsCoverageRule],
+) {
+    if locked.rules.is_empty() {
+        return;
+    }
+    let mut extra = Vec::new();
+    if is_rule_locked(locked, "docs/coverage") {
+        extra.push("docs/coverage-stale-allowlist".to_string());
+    }
+    if is_rule_locked(locked, "docs/coverage-stale-allowlist") {
+        extra.push("docs/coverage".to_string());
+    }
+    for rule in coverage {
+        let rid = format!("docs/coverage/{}", rule.name);
+        let stale_rid = format!("docs/coverage-stale-allowlist/{}", rule.name);
+        if is_rule_locked(locked, &rid) {
+            extra.push(stale_rid.clone());
+        }
+        if is_rule_locked(locked, &stale_rid) {
+            extra.push(rid);
         }
     }
     let mut seen: HashSet<String> = locked.rules.iter().cloned().collect();

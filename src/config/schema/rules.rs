@@ -237,6 +237,94 @@ pub struct StructureDirOverride {
     pub max_subdirs: Option<usize>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceDepsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub check_version_drift: bool,
+    #[serde(default = "default_true")]
+    pub require_catalog: bool,
+    #[serde(default)]
+    pub exclude_workspaces: Vec<String>,
+    #[serde(default)]
+    pub allowlist: Vec<String>,
+    #[serde(default = "default_error_severity")]
+    pub severity: Severity,
+}
+
+impl Default for WorkspaceDepsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            check_version_drift: true,
+            require_catalog: true,
+            exclude_workspaces: Vec::new(),
+            allowlist: Vec::new(),
+            severity: Severity::Error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawWorkspaceDepsConfig {
+    pub(crate) enabled: Option<bool>,
+    pub(crate) check_version_drift: Option<bool>,
+    pub(crate) require_catalog: Option<bool>,
+    #[serde(default)]
+    pub(crate) exclude_workspaces: Vec<String>,
+    #[serde(default)]
+    pub(crate) allowlist: Vec<String>,
+    pub(crate) severity: Option<Severity>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawStructureConfig {
+    #[serde(default)]
+    pub(crate) paths: Vec<String>,
+    #[serde(default)]
+    pub(crate) exclude: Vec<String>,
+    #[serde(default)]
+    pub(crate) forbid_dir_names: Vec<String>,
+    #[serde(default)]
+    pub(crate) forbid_paths: Vec<String>,
+    #[serde(default)]
+    pub(crate) max_files_per_dir: Option<usize>,
+    #[serde(default)]
+    pub(crate) max_subdirs_per_dir: Option<usize>,
+    #[serde(default)]
+    pub(crate) max_depth: Option<usize>,
+    #[serde(default)]
+    pub(crate) overrides: Vec<StructureDirOverride>,
+    #[serde(default)]
+    pub(crate) workspace_deps: Option<RawWorkspaceDepsConfig>,
+}
+
+pub(crate) fn resolve_structure(raw: RawStructureConfig) -> StructureConfig {
+    let wd = raw.workspace_deps.unwrap_or_default();
+    StructureConfig {
+        paths: raw.paths,
+        exclude: raw.exclude,
+        forbid_dir_names: raw.forbid_dir_names,
+        forbid_paths: raw.forbid_paths,
+        max_files_per_dir: raw.max_files_per_dir,
+        max_subdirs_per_dir: raw.max_subdirs_per_dir,
+        max_depth: raw.max_depth,
+        overrides: raw.overrides,
+        workspace_deps: WorkspaceDepsConfig {
+            enabled: wd.enabled.unwrap_or(false),
+            check_version_drift: wd.check_version_drift.unwrap_or(true),
+            require_catalog: wd.require_catalog.unwrap_or(true),
+            exclude_workspaces: wd.exclude_workspaces,
+            allowlist: wd.allowlist,
+            severity: wd.severity.unwrap_or(Severity::Error),
+        },
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StructureConfig {
@@ -256,6 +344,8 @@ pub struct StructureConfig {
     pub max_depth: Option<usize>,
     #[serde(default)]
     pub overrides: Vec<StructureDirOverride>,
+    #[serde(default)]
+    pub workspace_deps: WorkspaceDepsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +384,62 @@ pub struct PatternConfig {
     pub rules: Vec<PatternRule>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocsCoverageTarget {
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub pattern: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocsCoverageRule {
+    pub name: String,
+    pub from: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    pub extract: String,
+    #[serde(default = "default_true")]
+    pub mask_comments: bool,
+    pub require_in: Vec<DocsCoverageTarget>,
+    #[serde(default)]
+    pub allowlist: Vec<String>,
+    #[serde(default = "default_error_severity")]
+    pub severity: Severity,
+    #[serde(default)]
+    pub why: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawDocsConfig {
+    #[serde(default)]
+    pub(crate) paths: Vec<String>,
+    #[serde(default)]
+    pub(crate) exclude: Vec<String>,
+    #[serde(default)]
+    pub(crate) roots: Vec<String>,
+    #[serde(default)]
+    pub(crate) ignore_patterns: Vec<String>,
+    pub(crate) check_unrendered_bold: Option<bool>,
+    #[serde(default)]
+    pub(crate) coverage: Vec<DocsCoverageRule>,
+}
+
+pub(crate) fn resolve_docs(raw: RawDocsConfig) -> DocsConfig {
+    DocsConfig {
+        paths: raw.paths,
+        exclude: raw.exclude,
+        roots: raw.roots,
+        ignore_patterns: raw.ignore_patterns,
+        check_unrendered_bold: raw.check_unrendered_bold.unwrap_or(false),
+        coverage: raw.coverage,
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocsConfig {
@@ -305,6 +451,10 @@ pub struct DocsConfig {
     pub roots: Vec<String>,
     #[serde(default)]
     pub ignore_patterns: Vec<String>,
+    #[serde(default)]
+    pub check_unrendered_bold: bool,
+    #[serde(default)]
+    pub coverage: Vec<DocsCoverageRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

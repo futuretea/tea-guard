@@ -76,7 +76,7 @@ pub(super) fn cmd_report(
         Vec::new()
     };
     let mut input = input;
-    input.stale_ignores = collect_stale_ignores(&cfg, &raw_static_diags, &input.ignores);
+    input.stale_ignores = collect_stale_ignores(&cfg, &raw_static_diags, &input.ignores, true);
 
     // Report mode is strictly read-only: never invokes engine::plugin and always exits 0 when config is valid
     let report = radar::run_radar(&cfg.radar, &cfg.graph, &input);
@@ -298,9 +298,11 @@ fn collect_parsed_radar_data(
     (unresolved, all_edges, source_files, go_main_files, entrypoint_files)
 }
 
-fn is_active_non_report_ignore(cfg: &EffectiveConfig, rule_id: &str) -> bool {
-    if let Some(pid) = rule_id.strip_prefix("plugin/") {
-        return cfg.plugins.iter().any(|p| p.id == pid);
+fn is_active_exempt_ignore(cfg: &EffectiveConfig, rule_id: &str, skip_plugins: bool) -> bool {
+    if skip_plugins {
+        if let Some(pid) = rule_id.strip_prefix("plugin/") {
+            return cfg.plugins.iter().any(|p| p.id == pid);
+        }
     }
     if let Some(cid) = rule_id.strip_prefix("co-change/") {
         return cfg
@@ -308,7 +310,7 @@ fn is_active_non_report_ignore(cfg: &EffectiveConfig, rule_id: &str) -> bool {
             .iter()
             .any(|r| r.id == cid || r.id == rule_id);
     }
-    rule_id == "*" && (!cfg.plugins.is_empty() || !cfg.co_change.is_empty())
+    rule_id == "*" && ((skip_plugins && !cfg.plugins.is_empty()) || !cfg.co_change.is_empty())
 }
 
 fn collect_static_report_diagnostics(
@@ -345,16 +347,34 @@ fn collect_static_report_diagnostics(
     if let Ok(out) = pattern::run_pattern(&cfg.pattern, files, parsed_map, None) {
         raw_diags.extend(out.diagnostics);
     }
+    let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
+    collect_static_contract_diags(repo_root, cfg, files, config_file, &mut raw_diags)?;
+    raw_diags.extend(super::check_primitive_entries(cfg, files));
+    Ok(raw_diags)
+}
+
+fn collect_static_contract_diags(
+    repo_root: &Path,
+    cfg: &EffectiveConfig,
+    files: &[crate::model::FileSnapshot],
+    config_file: &str,
+    raw_diags: &mut Vec<Diagnostic>,
+) -> Result<(), AppError> {
     if let Ok(d) = structure::run_structure(repo_root, &cfg.structure, files) {
+        raw_diags.extend(d);
+    }
+    if let Ok(d) = structure::run_workspace_deps(&cfg.structure.workspace_deps, files, config_file) {
         raw_diags.extend(d);
     }
     if let Ok(d) = docs::run_docs(repo_root, &cfg.docs, files) {
         raw_diags.extend(d);
     }
+    if let Ok(d) = docs::run_coverage(&cfg.docs, files, config_file) {
+        raw_diags.extend(d);
+    }
     if let Ok(d) = openapi::run_openapi(&cfg.openapi, files) {
         raw_diags.extend(d);
     }
-    let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
     if let Ok(d) = sql::run_sql(&cfg.sql, files, None, config_file) {
         raw_diags.extend(d);
     }
@@ -377,14 +397,14 @@ fn collect_static_report_diagnostics(
             raw_diags.extend(out.diagnostics);
         }
     }
-    raw_diags.extend(super::check_primitive_entries(cfg, files));
-    Ok(raw_diags)
+    Ok(())
 }
 
-fn collect_stale_ignores(
+pub(super) fn collect_stale_ignores(
     cfg: &EffectiveConfig,
     raw_diags: &[Diagnostic],
     ignores: &[IgnoreDirective],
+    skip_plugins: bool,
 ) -> Vec<StaleIgnoreEntry> {
     if ignores.is_empty() {
         return Vec::new();
@@ -401,7 +421,7 @@ fn collect_stale_ignores(
             });
             continue;
         }
-        if is_active_non_report_ignore(cfg, &ig.rule_id) {
+        if is_active_exempt_ignore(cfg, &ig.rule_id, skip_plugins) {
             continue;
         }
         let matched = raw_diags.iter().any(|d| {

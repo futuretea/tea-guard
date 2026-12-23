@@ -170,6 +170,17 @@ pub(crate) fn validate_structure(structure: &StructureConfig) -> Result<(), AppE
     for (i, ov) in structure.overrides.iter().enumerate() {
         validate_glob(&format!("structure.overrides[{i}].path"), &ov.path)?;
     }
+    validate_globs(
+        "structure.workspace_deps.exclude_workspaces",
+        &structure.workspace_deps.exclude_workspaces,
+    )?;
+    for (i, item) in structure.workspace_deps.allowlist.iter().enumerate() {
+        if item.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`structure.workspace_deps.allowlist[{i}]` must not be empty"
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -196,6 +207,94 @@ pub(crate) fn validate_docs(docs: &DocsConfig) -> Result<(), AppError> {
             return Err(AppError::Config(format!(
                 "`docs.roots[{i}]` ('{root}') must be a non-root literal repository-relative directory name without '..'"
             )));
+        }
+    }
+    validate_docs_coverage(&docs.coverage)?;
+    Ok(())
+}
+
+fn validate_docs_coverage(rules: &[crate::config::schema::DocsCoverageRule]) -> Result<(), AppError> {
+    let mut seen = HashSet::new();
+    for (i, rule) in rules.iter().enumerate() {
+        if rule.name.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`docs.coverage[{i}].name` must not be empty"
+            )));
+        }
+        if !seen.insert(rule.name.as_str()) {
+            return Err(AppError::Config(format!(
+                "duplicate `docs.coverage` rule name '{}'",
+                rule.name
+            )));
+        }
+        if rule.from.is_empty() {
+            return Err(AppError::Config(format!(
+                "`docs.coverage[{i}].from` (name '{}') must not be empty",
+                rule.name
+            )));
+        }
+        validate_globs(&format!("docs.coverage[{i}].from"), &rule.from)?;
+        validate_globs(&format!("docs.coverage[{i}].exclude"), &rule.exclude)?;
+        if rule.extract.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`docs.coverage[{i}].extract` (name '{}') must not be empty",
+                rule.name
+            )));
+        }
+        Regex::new(&rule.extract).map_err(|err| {
+            AppError::Config(format!(
+                "invalid regex in `docs.coverage[{i}].extract` (name '{}'): {err}",
+                rule.name
+            ))
+        })?;
+        validate_docs_coverage_targets(i, rule)?;
+        for (k, entry) in rule.allowlist.iter().enumerate() {
+            if entry.trim().is_empty() {
+                return Err(AppError::Config(format!(
+                    "`docs.coverage[{i}].allowlist[{k}]` (name '{}') must not be empty",
+                    rule.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_docs_coverage_targets(
+    i: usize,
+    rule: &crate::config::schema::DocsCoverageRule,
+) -> Result<(), AppError> {
+    if rule.require_in.is_empty() {
+        return Err(AppError::Config(format!(
+            "`docs.coverage[{i}].require_in` (name '{}') must not be empty",
+            rule.name
+        )));
+    }
+    for (j, target) in rule.require_in.iter().enumerate() {
+        if target.paths.is_empty() {
+            return Err(AppError::Config(format!(
+                "`docs.coverage[{i}].require_in[{j}].paths` (name '{}') must not be empty",
+                rule.name
+            )));
+        }
+        validate_globs(
+            &format!("docs.coverage[{i}].require_in[{j}].paths"),
+            &target.paths,
+        )?;
+        if let Some(ref tpl) = target.pattern {
+            if !tpl.contains("{symbol}") {
+                return Err(AppError::Config(format!(
+                    "`docs.coverage[{i}].require_in[{j}].pattern` (name '{}') must contain `{{symbol}}`",
+                    rule.name
+                )));
+            }
+            let sample = tpl.replace("{symbol}", "SYM_PLACEHOLDER");
+            Regex::new(&sample).map_err(|err| {
+                AppError::Config(format!(
+                    "invalid regex template in `docs.coverage[{i}].require_in[{j}].pattern` (name '{}'): {err}",
+                    rule.name
+                ))
+            })?;
         }
     }
     Ok(())

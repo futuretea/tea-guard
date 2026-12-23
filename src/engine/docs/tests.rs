@@ -40,6 +40,7 @@ fn detects_broken_paths_skips_fences_and_ignores_non_root_tokens() {
         exclude: vec!["docs/archive/**".into()],
         roots: vec![],
         ignore_patterns: vec!["src/example/**".into()],
+        ..DocsConfig::default()
     };
 
     let diags = run_docs(dir.path(), &cfg, &files).unwrap();

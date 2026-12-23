@@ -431,13 +431,22 @@ fn run_static_check_on_tree(
     let pat = pattern::run_pattern(&cfg.pattern, &files, &parsed_map, None)?;
     raw_diags.extend(pat.diagnostics);
     raw_diags.extend(structure::run_structure(tree_root, &cfg.structure, &files)?);
+    raw_diags.extend(structure::run_workspace_deps(
+        &cfg.structure.workspace_deps,
+        &files,
+        config_file,
+    )?);
     raw_diags.extend(docs::run_docs(tree_root, &cfg.docs, &files)?);
+    raw_diags.extend(docs::run_coverage(&cfg.docs, &files, config_file)?);
     raw_diags.extend(co_change::run_co_change(&cfg.co_change, &files, None)?);
     raw_diags.extend(openapi::run_openapi(&cfg.openapi, &files)?);
     raw_diags.extend(sql::run_sql(&cfg.sql, &files, None, config_file)?);
     raw_diags.extend(run_static_class_check(tree_root, cfg, &files, config_file)?);
     raw_diags.extend(super::check_primitive_entries(cfg, &files));
     raw_diags.extend(super::rule_health::collect_empty_rule_diagnostics(cfg, &file_paths, &asset_paths));
+    raw_diags.extend(super::rule_health::collect_stale_governance_diagnostics(
+        cfg, &files, &parsed_map, &raw_diags, &pat.ignores, None, true,
+    ));
 
     let (after_inline, _) = super::filter_disabled_and_suppressed(cfg, raw_diags, &pat.ignores, None);
     let should_apply_baseline = cfg.baseline.path.as_deref().is_some_and(|rel| {

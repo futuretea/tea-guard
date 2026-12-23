@@ -172,31 +172,35 @@ fn run_contract_engines(
     class_ctx: &class::ClassRunContext<'_>,
     config_file: &str,
 ) -> Result<(Vec<Diagnostic>, Vec<String>), AppError> {
+    let run_struct = || {
+        let mut d = structure::run_structure(repo_root, &cfg.structure, files)?;
+        d.extend(structure::run_workspace_deps(&cfg.structure.workspace_deps, files, config_file)?);
+        Ok::<Vec<Diagnostic>, AppError>(d)
+    };
+    let run_doc = || {
+        let mut d = docs::run_docs(repo_root, &cfg.docs, files)?;
+        d.extend(docs::run_coverage(&cfg.docs, files, config_file)?);
+        Ok::<Vec<Diagnostic>, AppError>(d)
+    };
     let (structure_res, (docs_res, (co_change_res, (openapi_res, (sql_res, class_res))))) =
-        rayon::join(
-            || structure::run_structure(repo_root, &cfg.structure, files),
-            || {
+        rayon::join(run_struct, || {
+            rayon::join(run_doc, || {
                 rayon::join(
-                    || docs::run_docs(repo_root, &cfg.docs, files),
+                    || co_change::run_co_change(&cfg.co_change, files, baseline),
                     || {
                         rayon::join(
-                            || co_change::run_co_change(&cfg.co_change, files, baseline),
+                            || openapi::run_openapi(&cfg.openapi, files),
                             || {
                                 rayon::join(
-                                    || openapi::run_openapi(&cfg.openapi, files),
-                                    || {
-                                        rayon::join(
-                                            || sql::run_sql(&cfg.sql, files, baseline, config_file),
-                                            || class::run_class(&cfg.class, class_ctx),
-                                        )
-                                    },
+                                    || sql::run_sql(&cfg.sql, files, baseline, config_file),
+                                    || class::run_class(&cfg.class, class_ctx),
                                 )
                             },
                         )
                     },
                 )
-            },
-        );
+            })
+        });
     let mut diags = Vec::new();
     diags.extend(structure_res?);
     diags.extend(docs_res?);
@@ -483,8 +487,15 @@ fn cmd_check(
         &class_inputs.source_mtimes, class_inputs.strict_bytecode,
     )?;
     warnings.extend(engines_out.warnings);
+    let mut raw_diags = engines_out.raw_diags;
+    if mode == "all" {
+        let skip_plugins = raw_diags.iter().any(|d| d.rule_id == "plugin/untrusted");
+        raw_diags.extend(rule_health::collect_stale_governance_diagnostics(
+            &cfg, &files, &parsed_map, &raw_diags, &engines_out.ignores, scope.as_ref(), skip_plugins,
+        ));
+    }
     let (after_inline, inline_suppressed) =
-        filter_disabled_and_suppressed(&cfg, engines_out.raw_diags, &engines_out.ignores, scope.as_ref());
+        filter_disabled_and_suppressed(&cfg, raw_diags, &engines_out.ignores, scope.as_ref());
     if let Some(action_out) = try_run_baseline_action(repo_root, &cfg, args, &after_inline)? {
         return Ok(action_out);
     }

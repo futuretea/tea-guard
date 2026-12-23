@@ -368,7 +368,56 @@ pub(super) fn check_structure_lock(
             }
         }
     }
-    Ok(())
+    check_workspace_deps_lock(&p.workspace_deps, &m.workspace_deps, locked)
+}
+
+fn check_workspace_deps_lock(
+    p: &crate::config::schema::WorkspaceDepsConfig,
+    m: &crate::config::schema::WorkspaceDepsConfig,
+    locked: &LockedConfig,
+) -> Result<(), AppError> {
+    let any_locked = is_rule_locked(locked, "structure/workspace-dep-drift")
+        || is_rule_locked(locked, "structure/workspace-dep-catalog")
+        || is_rule_locked(locked, "structure/workspace-dep-stale-allowlist");
+    if !any_locked || !p.enabled {
+        return Ok(());
+    }
+    if !m.enabled {
+        return Err(AppError::Config(
+            "cannot disable locked `structure.workspace_deps`".into(),
+        ));
+    }
+    if is_rule_locked(locked, "structure/workspace-dep-drift")
+        && p.check_version_drift
+        && !m.check_version_drift
+    {
+        return Err(AppError::Config(
+            "cannot disable `structure.workspace_deps.check_version_drift` when locked".into(),
+        ));
+    }
+    if is_rule_locked(locked, "structure/workspace-dep-catalog")
+        && p.require_catalog
+        && !m.require_catalog
+    {
+        return Err(AppError::Config(
+            "cannot disable `structure.workspace_deps.require_catalog` when locked".into(),
+        ));
+    }
+    if m.severity > p.severity {
+        return Err(AppError::Config(
+            "cannot downgrade `structure.workspace_deps.severity` when locked".into(),
+        ));
+    }
+    check_no_extra_items(
+        &p.exclude_workspaces,
+        &m.exclude_workspaces,
+        "`structure.workspace_deps.exclude_workspaces` entry",
+    )?;
+    check_no_extra_items(
+        &p.allowlist,
+        &m.allowlist,
+        "`structure.workspace_deps.allowlist` entry",
+    )
 }
 
 pub(super) fn check_docs_and_meta_lock(
@@ -392,23 +441,73 @@ pub(super) fn check_docs_and_meta_lock(
             ));
         }
         check_retained_items(&p.roots, &m.roots, "`docs.roots` entry")?;
+        if p.check_unrendered_bold
+            && !m.check_unrendered_bold
+            && is_rule_locked(locked, "docs/unrendered-bold")
+        {
+            return Err(AppError::Config(
+                "cannot disable `docs.check_unrendered_bold` when locked".into(),
+            ));
+        }
+        check_docs_coverage_lock(&p.coverage, &m.coverage, locked)?;
     }
     if is_rule_locked(locked, "meta/baseline-stale")
         && ancestor.baseline.fail_on_stale
         && !merged.baseline.fail_on_stale
     {
         return Err(AppError::Config(
-            "cannot set `baseline.fail_on_stale: false` when `meta/baseline-stale` is locked"
-                .into(),
+            "cannot set `baseline.fail_on_stale: false` when `meta/baseline-stale` is locked".into(),
         ));
     }
-    if is_rule_locked(locked, "meta/empty-rule-match")
-        && merged.governance.on_empty_rule < ancestor.governance.on_empty_rule
-    {
-        return Err(AppError::Config(
-            "cannot weaken `governance.on_empty_rule` when `meta/empty-rule-match` is locked"
-                .into(),
-        ));
+    let meta_gates = [
+        ("meta/empty-rule-match", "on_empty_rule", ancestor.governance.on_empty_rule, merged.governance.on_empty_rule),
+        ("meta/stale-ignore", "on_stale_ignore", ancestor.governance.on_stale_ignore, merged.governance.on_stale_ignore),
+        ("meta/stale-override", "on_stale_override", ancestor.governance.on_stale_override, merged.governance.on_stale_override),
+    ];
+    for (rid, field, p_act, m_act) in meta_gates {
+        if is_rule_locked(locked, rid) && m_act < p_act {
+            return Err(AppError::Config(format!(
+                "cannot weaken `governance.{field}` when `{rid}` is locked"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_docs_coverage_lock(
+    parent: &[crate::config::schema::DocsCoverageRule],
+    merged: &[crate::config::schema::DocsCoverageRule],
+    locked: &LockedConfig,
+) -> Result<(), AppError> {
+    for pr in parent {
+        let rid = format!("docs/coverage/{}", pr.name);
+        let stale_rid = format!("docs/coverage-stale-allowlist/{}", pr.name);
+        if !is_rule_locked(locked, &rid) && !is_rule_locked(locked, &stale_rid) {
+            continue;
+        }
+        let Some(mr) = merged.iter().find(|r| r.name == pr.name) else {
+            return Err(AppError::Config(format!(
+                "cannot remove locked docs coverage rule '{rid}'"
+            )));
+        };
+        if mr.extract != pr.extract
+            || mr.mask_comments != pr.mask_comments
+            || mr.severity > pr.severity
+        {
+            return Err(AppError::Config(format!(
+                "cannot relax locked docs coverage rule '{rid}'"
+            )));
+        }
+        check_retained_items(&pr.from, &mr.from, "`docs.coverage[].from` glob")?;
+        check_no_extra_items(&pr.exclude, &mr.exclude, "`docs.coverage[].exclude` glob")?;
+        check_no_extra_items(&pr.allowlist, &mr.allowlist, "`docs.coverage[].allowlist` entry")?;
+        for pt in &pr.require_in {
+            if !mr.require_in.contains(pt) {
+                return Err(AppError::Config(format!(
+                    "cannot remove or relax `require_in` target in locked rule '{rid}'"
+                )));
+            }
+        }
     }
     Ok(())
 }

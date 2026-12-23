@@ -16,12 +16,14 @@ pub use loader::{
 pub use schema::{
     co_change_pattern_to_glob, extract_co_change_placeholders, is_rule_locked,
     validate_rel_config_path, AssetBudgetRule, BaselineConfig, CLangConfig, ClassArchRule, ClassConfig, ClassModifierKind, ClassRuleForbid, ClassRuleMust, ClassSelector, CoChangeRule,
-    CycleGranularity, DocsConfig, EffectiveConfig, EmptyRuleAction, ExtendsDetailed, ExtendsEntry,
+    CycleGranularity, DocsConfig, DocsCoverageRule, DocsCoverageTarget, EffectiveConfig,
+    EmptyRuleAction, ExtendsDetailed, ExtendsEntry,
     ForbidImportRule, GoLangConfig, GovernanceConfig, GraphConfig, IsolateRule, JavaLangConfig,
     LanguagesConfig, LayerDef, LayerStack, LockedConfig, LuaLangConfig, NoCyclesRule,
     NoRelativeParentRule, NoUnreachableRule, OpenApiConfig, OpenApiGroupConfig, PatternConfig, PatternRule,
     PluginConfig, PluginProtocol, PrimitiveRule, PythonLangConfig, RadarConfig,
     parse_sql_version_segments, SizeConfig, SizeOverride, SourceRootsLangConfig, SqlConfig, SqlDialectKind, SqlMultiTenantConfig,
     SqlPresetKind, SqlRequiredIndex, StructureConfig, StructureDirOverride, SwiftLangConfig,
-    TypeScriptLangConfig, DEFAULT_PLUGIN_TIMEOUT_MS, DEFAULT_PRESETS, MAX_PLUGIN_TIMEOUT_MS,
+    TypeScriptLangConfig, WorkspaceDepsConfig, DEFAULT_PLUGIN_TIMEOUT_MS, DEFAULT_PRESETS,
+    MAX_PLUGIN_TIMEOUT_MS,
 };

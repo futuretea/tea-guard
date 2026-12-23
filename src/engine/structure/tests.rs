@@ -28,6 +28,7 @@ fn enforces_vague_dir_names_tombstones_caps_overrides_and_depth() {
             max_files: Some(4),
             max_subdirs: None,
         }],
+        ..StructureConfig::default()
     };
     let files = vec![
         snap("src/utils/a.ts"),

@@ -50,6 +50,8 @@ pub(crate) fn resolve_baseline(raw: RawBaselineConfig) -> BaselineConfig {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawGovernanceConfig {
     pub(crate) on_empty_rule: Option<EmptyRuleAction>,
+    pub(crate) on_stale_ignore: Option<EmptyRuleAction>,
+    pub(crate) on_stale_override: Option<EmptyRuleAction>,
     #[serde(default)]
     pub(crate) fixtures_dir: Option<String>,
 }
@@ -57,6 +59,8 @@ pub(crate) struct RawGovernanceConfig {
 pub(crate) fn resolve_governance(raw: RawGovernanceConfig) -> GovernanceConfig {
     GovernanceConfig {
         on_empty_rule: raw.on_empty_rule.unwrap_or(EmptyRuleAction::Off),
+        on_stale_ignore: raw.on_stale_ignore.unwrap_or(EmptyRuleAction::Off),
+        on_stale_override: raw.on_stale_override.unwrap_or(EmptyRuleAction::Off),
         fixtures_dir: raw.fixtures_dir,
     }
 }
@@ -75,6 +79,10 @@ pub enum EmptyRuleAction {
 pub struct GovernanceConfig {
     #[serde(default)]
     pub on_empty_rule: EmptyRuleAction,
+    #[serde(default)]
+    pub on_stale_ignore: EmptyRuleAction,
+    #[serde(default)]
+    pub on_stale_override: EmptyRuleAction,
     #[serde(default)]
     pub fixtures_dir: Option<String>,
 }

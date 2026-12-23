@@ -1,16 +1,19 @@
 use super::extends::load_config_chain;
-use super::lock::{check_disable_against_locked, expand_locked_primitives};
+use super::lock::{
+    check_disable_against_locked, expand_locked_docs_coverage, expand_locked_primitives,
+};
 use super::merge::{RawConfig, RawSizeConfig};
 use super::schema::class::resolve_class;
 use super::schema::governance::{resolve_baseline, resolve_governance};
 use super::schema::openapi::resolve_openapi;
 use super::schema::sql::resolve_sql;
 use super::schema::{
-    is_known_preset, validate_baseline, validate_extends, validate_globs, validate_governance,
-    validate_locked, BaselineConfig, ClassConfig, CycleGranularity, DocsConfig, EffectiveConfig,
-    ForbidImportRule, GovernanceConfig, GraphConfig, LanguagesConfig, LockedConfig, NoCyclesRule,
-    OpenApiConfig, PatternConfig, PatternRule, PrimitiveRule, RadarConfig, SizeConfig, SqlConfig,
-    StructureConfig, DEFAULT_PRESETS, OPT_IN_PRESETS,
+    is_known_preset, resolve_docs, resolve_structure, validate_baseline, validate_extends,
+    validate_globs, validate_governance, validate_locked, BaselineConfig, ClassConfig,
+    CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule, GovernanceConfig, GraphConfig,
+    LanguagesConfig, LockedConfig, NoCyclesRule, OpenApiConfig, PatternConfig, PatternRule,
+    PrimitiveRule, RadarConfig, SizeConfig, SqlConfig, StructureConfig, DEFAULT_PRESETS,
+    OPT_IN_PRESETS,
 };
 use super::validate::{
     validate_co_change, validate_docs, validate_graph, validate_pattern_rules, validate_plugins,
@@ -116,6 +119,8 @@ pub(super) fn resolve_raw_config(
     let mut primitives = raw.primitives;
     validate_primitives(&mut primitives)?;
     expand_locked_primitives(&mut locked, &primitives);
+    let docs = resolve_docs(raw.docs.unwrap_or_default());
+    expand_locked_docs_coverage(&mut locked, &docs.coverage);
 
     let extends_defaults = raw.extends_defaults.unwrap_or(true);
     let disabled: BTreeSet<String> = raw.disable.into_iter().collect();
@@ -152,8 +157,8 @@ pub(super) fn resolve_raw_config(
         graph,
         size,
         pattern,
-        structure: raw.structure.unwrap_or_default(),
-        docs: raw.docs.unwrap_or_default(),
+        structure: resolve_structure(raw.structure.unwrap_or_default()),
+        docs,
         co_change: raw.co_change,
         openapi,
         sql,
