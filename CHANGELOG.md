@@ -4,6 +4,23 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
+## [0.12.0] - 2026-12-24
+
+### Added
+
+- **Read-only frozen paths (`structure.frozen_paths`)**: diff-mode gate blocking additions and modifications to retired or migration-bound paths (`structure/frozen-path/<name>`), with configurable `allow_delete`, `exclude`, and `locked` protection.
+- **Deterministic mirror & i18n/config key-parity engine (`sync`)**:
+  - `sync.mirrors`: verifies byte-for-byte (with optional CRLF normalization) parity between templated source/target paths using `{name}` / `{**name}` captures (`sync/mirror/<name>`).
+  - `sync.key_parity`: verifies structured key-set parity across JSON, YAML, TOML, and Apple `.strings` files with CLDR plural suffix handling (`ignore_plural_suffixes`), `forbid_extra`, `forbid_empty`, and self-expiring `allowlist` (`sync/key-parity/<name>`, `sync/key-parity-stale-allowlist/<name>`).
+- **Enhanced cross-artifact coverage (`docs.coverage`)**: adds `extract_template` for normalized multi-capture symbols, `diff_new_only` for incremental ratchet adoption, and `forbid_dangling_targets` + `require_in[].extract` for bidirectional drift detection (`docs/coverage-dangling/<name>`).
+- **Scoped regex combinators & negation (`pattern.rules[]`)**: adds `within: file | function`, `all_of`, and `unless_matching` (combinable with `mask_comments_and_strings: true`), isolating nested functions/closures via CST byte spans and detecting guard removals in `--diff` mode.
+- **High-churn entropy radar signals (`radar`)**: adds `ignore_commit_patterns` (filters release/bot commit noise before `max_commits` truncation with explicit cap warning), `hidden_co_changes` (surfaces frequent unconfigured co-committed pairs while excluding `co_change` rules and transitive `sync.mirrors` + `sync.key_parity` equivalence groups), and directory-level `revert_hotspots`.
+
+### Fixed
+
+- **Multi-module Go auto-discovery & monorepo scanning**: automatically discovers nested `go.mod` modules (longest-prefix routing), excludes `third_party` directories and minified JS/CSS bundles (`.min.*`, `.bundle.js`) from text scanning while preserving them for `size.asset_budgets`, and restricts `size` checks to recognized source languages.
+- **Docs fallback, JVM external wildcards & radar accuracy**: falls back to document-relative paths in subprojects for `docs/broken-path`, keeps unresolved JVM wildcard imports as `External` edges without polluting `unresolved_imports`, focuses `radar` hotspots/mixed-naming on source files, activates Swift targets cleanly without hiding dead targets, and bounds HTML thermal reports safely.
+
 ## [0.11.0] - 2026-12-22
 
 ### Added
@@ -140,6 +157,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Core engines: `graph` (`no_relative_parent`, `layer_stacks`, `isolate`, `no_cycles`, `forbid_imports`), diff-aware four-state `size` ratchet, AST/regex `pattern` rules and built-in presets, Git entropy `radar`, and fail-closed external `plugins` protocol with SHA-256 trust ledger.
 - Automated 5-platform GitHub Releases (`SHA256SUMS.txt`) and `@futuretea/tea-guard` npm wrapper + platform packages distribution.
 
+[0.12.0]: https://github.com/futuretea/tea-guard/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/futuretea/tea-guard/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/futuretea/tea-guard/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/futuretea/tea-guard/compare/v0.9.0...v0.10.0
