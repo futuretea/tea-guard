@@ -8,9 +8,10 @@ use ignore::WalkBuilder;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 
-const BUILTIN_EXCLUDED_DIRS: &[&str] = &[
+pub(super) const BUILTIN_EXCLUDED_DIRS: &[&str] = &[
     "node_modules",
     "vendor",
+    "third_party",
     ".git",
     "dist",
     ".next",
@@ -24,6 +25,14 @@ const BUILTIN_EXCLUDED_LOCKFILES: &[&str] = &[
     "yarn.lock",
     "Cargo.lock",
     "go.sum",
+];
+
+const BUILTIN_EXCLUDED_MINIFIED_SUFFIXES: &[&str] = &[
+    ".min.js",
+    ".min.mjs",
+    ".min.cjs",
+    ".min.css",
+    ".bundle.js",
 ];
 
 pub struct PathExcluder {
@@ -73,6 +82,15 @@ fn is_builtin_excluded_path(rel_path: &str) -> bool {
     false
 }
 
+fn is_builtin_minified_path(rel_path: &str) -> bool {
+    rel_path.rsplit('/').next().is_some_and(|file_name| {
+        let lower = file_name.to_ascii_lowercase();
+        BUILTIN_EXCLUDED_MINIFIED_SUFFIXES
+            .iter()
+            .any(|sfx| lower.ends_with(sfx))
+    })
+}
+
 /// Scan repository text files in parallel using `ignore` + `rayon`.
 /// Respects `.gitignore`, built-in excludes (dirs + lockfiles), and extra config excludes.
 /// Skips binary/non-UTF-8 files gracefully and returns deterministically sorted snapshots.
@@ -108,7 +126,7 @@ pub fn scan_repo(
             Ok(r) => normalize_rel_path(&r.to_string_lossy()),
             Err(_) => continue,
         };
-        if excluder.is_excluded(&rel) {
+        if excluder.is_excluded(&rel) || is_builtin_minified_path(&rel) {
             continue;
         }
         candidates.push((rel, abs_path.to_path_buf()));
@@ -170,7 +188,11 @@ mod tests {
         std::fs::write(dir.path().join(".gitignore"), "ignored.ts\n").unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(dir.path().join("third_party/lib")).unwrap();
         std::fs::write(dir.path().join("src/main.ts"), "export const x = 1;\n").unwrap();
+        std::fs::write(dir.path().join("src/vendor.min.js"), "function a(){}\n").unwrap();
+        std::fs::write(dir.path().join("src/pdf.min.mjs"), "export default 1;\n").unwrap();
+        std::fs::write(dir.path().join("third_party/lib/a.go"), "package lib\n").unwrap();
         std::fs::write(dir.path().join("ignored.ts"), "export const y = 2;\n").unwrap();
         std::fs::write(dir.path().join("node_modules/pkg/index.js"), "module.exports = 1;\n")
             .unwrap();
@@ -181,6 +203,9 @@ mod tests {
         let files = scan_repo(dir.path(), &["**/*.gen.ts".to_string()]).unwrap();
         let rels: Vec<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
         assert!(rels.contains(&"src/main.ts"));
+        assert!(!rels.contains(&"src/vendor.min.js"));
+        assert!(!rels.contains(&"src/pdf.min.mjs"));
+        assert!(!rels.contains(&"third_party/lib/a.go"));
         assert!(!rels.contains(&"ignored.ts"));
         assert!(!rels.contains(&"node_modules/pkg/index.js"));
         assert!(!rels.contains(&"Cargo.lock"));

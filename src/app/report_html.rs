@@ -267,6 +267,12 @@ fn build_thermal_files(
     ignore_counts: &HashMap<String, usize>,
     findings: &mut FileFindingMaps,
 ) -> Vec<ThermalFile> {
+    let has_any_source = ctx.files.iter().any(|f| {
+        let norm = normalize_rel_path(&f.rel_path);
+        !(ctx.exclude_tests && is_test_path(&norm))
+            && ctx.input.file_in_scope(&norm)
+            && ctx.parsed_map.contains_key(f.rel_path.as_str())
+    });
     let mut thermal_files = Vec::new();
     for f in ctx.files {
         let norm = normalize_rel_path(&f.rel_path);
@@ -274,6 +280,11 @@ fn build_thermal_files(
             continue;
         }
         let parsed = ctx.parsed_map.get(f.rel_path.as_str()).copied();
+        let errors = findings.errors.remove(&norm).unwrap_or_default();
+        let warns = findings.warns.remove(&norm).unwrap_or_default();
+        if has_any_source && parsed.is_none() && errors.is_empty() && warns.is_empty() {
+            continue;
+        }
         let max_func_lines = parsed
             .and_then(|pf| pf.functions.iter().map(|fnm| fnm.line_count).max())
             .unwrap_or(0);
@@ -297,8 +308,8 @@ fn build_thermal_files(
             bare_todos: bare_todos.get(&norm).copied().unwrap_or(0),
             ignores: ignore_counts.get(&norm).copied().unwrap_or(0),
             is_orphan: orphans.contains(&norm),
-            errors: findings.errors.remove(&norm).unwrap_or_default(),
-            warns: findings.warns.remove(&norm).unwrap_or_default(),
+            errors,
+            warns,
         });
     }
     thermal_files

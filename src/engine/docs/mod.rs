@@ -245,10 +245,21 @@ fn check_inline_backtick_paths(
         if ignore_patterns.is_match(&candidate) || !seen_on_line.insert(candidate.clone()) {
             continue;
         }
-        let exists = path_exists(repo_root, canon_root, &candidate, known_files, known_dirs)
+        let mut exists = path_exists(repo_root, canon_root, &candidate, known_files, known_dirs)
             || strip_uppercase_symbol_dir(&candidate).is_some_and(|dir| {
                 known_dirs.contains(dir) || confined_disk_exists(repo_root, canon_root, dir)
             });
+        if !exists {
+            if let Some((doc_dir, _)) = rel_doc.rsplit_once('/') {
+                let doc_rel = normalize_rel_path(&format!("{doc_dir}/{candidate}"));
+                if !doc_rel.is_empty() && doc_rel != candidate {
+                    exists = path_exists(repo_root, canon_root, &doc_rel, known_files, known_dirs)
+                        || strip_uppercase_symbol_dir(&doc_rel).is_some_and(|dir| {
+                            known_dirs.contains(dir) || confined_disk_exists(repo_root, canon_root, dir)
+                        });
+                }
+            }
+        }
         if !exists {
             diags.push(
                 Diagnostic::new(

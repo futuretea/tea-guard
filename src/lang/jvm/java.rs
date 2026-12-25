@@ -459,13 +459,16 @@ fn handle_import_decl(
 
     if is_wildcard {
         let raw_spec = format!("{name}.*");
-        unresolved.push(UnresolvedImport {
-            file: from.to_string(),
-            line,
-            specifier: raw_spec.clone(),
-            reason: "java wildcard import".to_string(),
-        });
-        if let Some(target) = resolve_wildcard_target(jvm, from, own_dir, &name, is_static, scanned) {
+        let target = resolve_wildcard_target(jvm, from, own_dir, &name, is_static, scanned);
+        if !matches!(target, Some(ImportTarget::External(_))) {
+            unresolved.push(UnresolvedImport {
+                file: from.to_string(),
+                line,
+                specifier: raw_spec.clone(),
+                reason: "java wildcard import".to_string(),
+            });
+        }
+        if let Some(target) = target {
             edges.push(make_jvm_edge(from, target, raw_spec, line, Vec::new()));
         }
         return;

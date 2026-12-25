@@ -257,13 +257,16 @@ fn emit_scala_wildcard(
         return;
     }
     let raw_spec = format!("{prefix}.*");
-    unresolved.push(UnresolvedImport {
-        file: from.to_string(),
-        line,
-        specifier: raw_spec.clone(),
-        reason: "scala wildcard import".to_string(),
-    });
-    if let Some(target) = resolve_wildcard_target(jvm, from, own_dir, prefix, false, scanned) {
+    let target = resolve_wildcard_target(jvm, from, own_dir, prefix, false, scanned);
+    if !matches!(target, Some(ImportTarget::External(_))) {
+        unresolved.push(UnresolvedImport {
+            file: from.to_string(),
+            line,
+            specifier: raw_spec.clone(),
+            reason: "scala wildcard import".to_string(),
+        });
+    }
+    if let Some(target) = target {
         edges.push(make_jvm_edge(from, target, raw_spec, line, Vec::new()));
     }
 }

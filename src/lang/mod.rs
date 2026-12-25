@@ -58,7 +58,7 @@ impl ResolverContext {
             .map(|f| normalize_rel_path(&f.rel_path))
             .collect();
         let ts = TsResolverConfig::load(repo_root, &scanned_files, &cfg.typescript)?;
-        let go = GoResolverConfig::load(repo_root, &cfg.go)?;
+        let go = GoResolverConfig::load(repo_root, &scanned_files, &cfg.go)?;
         let py = PyResolverConfig::load(&cfg.python);
         let rust = RustResolverConfig::build(&scanned_files);
         let jvm = JvmResolverConfig::build(files, &cfg.java, &cfg.kotlin, &cfg.scala);

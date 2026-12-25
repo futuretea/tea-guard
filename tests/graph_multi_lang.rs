@@ -209,3 +209,69 @@ graph:
     assert!(py_rules.contains(&"graph/forbid/no-secret"), "py_rules: {py_rules:?}");
     assert!(py_json["unresolved_import_count"].as_u64().unwrap() >= 2);
 }
+
+#[test]
+fn go_auto_discovers_multiple_nested_go_mod_modules_without_go_work() {
+    let cfg_dir = TempDir::new().unwrap();
+    let repo = TempDir::new().unwrap();
+    fs::write(
+        repo.path().join("tea-guard.yaml"),
+        r#"
+version: 1
+extends_defaults: false
+graph:
+  layer_stacks:
+    - name: desktop-layers
+      scope: "desktop/**"
+      layers:
+        - name: ledger
+          paths: ["desktop/internal/ledger/**"]
+        - name: app
+          paths: ["desktop/internal/app/**"]
+    - name: server-layers
+      scope: "server/**"
+      layers:
+        - name: store
+          paths: ["server/internal/store/**"]
+        - name: api
+          paths: ["server/internal/api/**"]
+"#,
+    )
+    .unwrap();
+    for d in [
+        "desktop/internal/ledger",
+        "desktop/internal/app",
+        "server/internal/store",
+        "server/internal/api",
+    ] {
+        fs::create_dir_all(repo.path().join(d)).unwrap();
+    }
+    fs::write(repo.path().join("desktop/go.mod"), "module example.com/acme/desktop\n\ngo 1.24\n").unwrap();
+    fs::write(repo.path().join("server/go.mod"), "module example.com/acme/server\n\ngo 1.24\n").unwrap();
+    // Reverse layer import inside desktop/
+    fs::write(
+        repo.path().join("desktop/internal/ledger/l.go"),
+        "package ledger\nimport _ \"example.com/acme/desktop/internal/app\"\n",
+    )
+    .unwrap();
+    fs::write(repo.path().join("desktop/internal/app/a.go"), "package app\n").unwrap();
+    // Reverse layer import inside server/
+    fs::write(
+        repo.path().join("server/internal/store/s.go"),
+        "package store\nimport _ \"example.com/acme/server/internal/api\"\n",
+    )
+    .unwrap();
+    fs::write(repo.path().join("server/internal/api/h.go"), "package api\n").unwrap();
+
+    let out = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--all", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rules: Vec<&str> = json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["rule_id"].as_str().unwrap())
+        .collect();
+    assert!(rules.contains(&"graph/layer/desktop-layers"), "rules: {rules:?}");
+    assert!(rules.contains(&"graph/layer/server-layers"), "rules: {rules:?}");
+}

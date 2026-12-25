@@ -97,6 +97,9 @@ pattern:
         "export const h = 1;\n",
     )
     .unwrap();
+    // Clean non-source data file must be omitted from thermal HTML when source files exist
+    std::fs::create_dir_all(repo.path().join("locales")).unwrap();
+    std::fs::write(repo.path().join("locales/en.json"), "{\"a\": \"b\"}\n").unwrap();
 
     // 1. `--open` with non-html format must exit 2
     let bad_open = run_cli_with_env(
@@ -132,8 +135,9 @@ pattern:
     assert_eq!(layers[1]["id"], "L0");
 
     let files = data["files"].as_array().unwrap();
-    // `--exclude-tests` omits main.test.ts
+    // `--exclude-tests` omits main.test.ts and clean non-source data files are omitted
     assert!(!files.iter().any(|f| f["path"] == "src/app/main.test.ts"));
+    assert!(!files.iter().any(|f| f["path"] == "locales/en.json"));
 
     // Overlapping `app: src/**` must NOT steal `src/core/model.ts` from bottom-up `core: src/core/**`
     let core_file = files.iter().find(|f| f["path"] == "src/core/model.ts").unwrap();

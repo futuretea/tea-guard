@@ -319,3 +319,90 @@ fn radar_computes_structure_dependency_todo_summaries_and_respects_scope_without
     let scoped_td = scoped.todo_summary.as_ref().unwrap();
     assert_eq!((scoped_td.total, scoped_td.bare_count, scoped_td.linked_count), (2, 1, 1));
 }
+
+#[test]
+fn radar_focuses_hotspots_and_mixed_naming_on_source_and_activates_swift_targets() {
+    let cfg = RadarConfig::default();
+    let input = RadarInput {
+        file_lines: BTreeMap::from([
+            ("ios-native/project.yml".into(), 100),
+            ("ios-native/Alma/App/AlmaApp.swift".into(), 80),
+            ("ios-native/Alma/Chat/ChatView.swift".into(), 300),
+            ("ios-native/DeadTarget/Unused.swift".into(), 120),
+            ("locales/en.json".into(), 9000),
+            ("android/AndroidManifest.xml".into(), 50),
+            ("android/baseline-prof.txt".into(), 20),
+            ("android/app_screen.kt".into(), 60),
+        ]),
+        source_files: vec![
+            SourceFileMeta { file: "ios-native/Alma/App/AlmaApp.swift".into(), loc: 80, language: "swift".into() },
+            SourceFileMeta { file: "ios-native/Alma/Chat/ChatView.swift".into(), loc: 300, language: "swift".into() },
+            SourceFileMeta { file: "ios-native/DeadTarget/Unused.swift".into(), loc: 120, language: "swift".into() },
+            SourceFileMeta { file: "android/app_screen.kt".into(), loc: 60, language: "kotlin".into() },
+        ],
+        entrypoint_files: BTreeSet::from(["ios-native/Alma/App/AlmaApp.swift".into()]),
+        git_history: GitHistory {
+            is_git_repo: true,
+            has_commits: true,
+            commits: vec![
+                mk_commit("c2", "feat: update ui and i18n", false, vec![("locales/en.json", 50, 0), ("ios-native/Alma/Chat/ChatView.swift", 10, 0)]),
+                mk_commit("c1", "feat: i18n", false, vec![("locales/en.json", 40, 0)]),
+            ],
+        },
+        ..Default::default()
+    };
+
+    let report = run_radar(&cfg, &GraphConfig::default(), &input);
+    // Hotspots focus on source files when present (skipping locales/en.json)
+    assert_eq!(report.hotspots.len(), 1, "hotspots: {:?}", report.hotspots);
+    assert_eq!(report.hotspots[0].file, "ios-native/Alma/Chat/ChatView.swift");
+
+    // Mixed naming ignores non-source config files (AndroidManifest.xml vs baseline-prof.txt)
+    let st = report.structure_summary.as_ref().unwrap();
+    assert!(
+        !st.mixed_naming_dirs.iter().any(|m| m.directory == "android"),
+        "non-source files must not trigger mixed naming: {:?}",
+        st.mixed_naming_dirs
+    );
+
+    // Swift sibling inside target containing @main is alive; separate target without entry is orphan
+    let orphans: Vec<&str> = report.orphan_files.iter().map(|o| o.file.as_str()).collect();
+    assert!(!orphans.contains(&"ios-native/Alma/Chat/ChatView.swift"), "orphans: {orphans:?}");
+    assert!(orphans.contains(&"ios-native/DeadTarget/Unused.swift"), "orphans: {orphans:?}");
+}
+
+#[test]
+fn nested_swift_package_manifest_does_not_hide_dead_targets_and_non_source_scope_keeps_hotspots() {
+    let cfg = RadarConfig::default();
+    let pkg_input = RadarInput {
+        file_lines: BTreeMap::from([
+            ("ios-native/Package.swift".into(), 30),
+            ("ios-native/Sources/DeadMod/Dead.swift".into(), 50),
+            ("docs/guide.md".into(), 400),
+        ]),
+        source_files: vec![
+            SourceFileMeta { file: "ios-native/Package.swift".into(), loc: 30, language: "swift".into() },
+            SourceFileMeta { file: "ios-native/Sources/DeadMod/Dead.swift".into(), loc: 50, language: "swift".into() },
+        ],
+        git_history: GitHistory {
+            is_git_repo: true,
+            has_commits: true,
+            commits: vec![mk_commit("c1", "docs: update", false, vec![("docs/guide.md", 20, 0)])],
+        },
+        ..Default::default()
+    };
+    let pkg_rep = run_radar(&cfg, &GraphConfig::default(), &pkg_input);
+    assert!(
+        pkg_rep.orphan_files.iter().any(|o| o.file == "ios-native/Sources/DeadMod/Dead.swift"),
+        "nested Package.swift must not hide dead target: {:?}",
+        pkg_rep.orphan_files
+    );
+
+    let mut scoped_docs = pkg_input;
+    scoped_docs.scope_patterns = vec!["docs/**".into()];
+    scoped_docs.scope_files = Some(BTreeSet::from(["docs/guide.md".into()]));
+    scoped_docs.scope_dirs = Some(BTreeSet::from(["docs".into()]));
+    let scoped_rep = run_radar(&cfg, &GraphConfig::default(), &scoped_docs);
+    assert_eq!(scoped_rep.hotspots.len(), 1);
+    assert_eq!(scoped_rep.hotspots[0].file, "docs/guide.md");
+}

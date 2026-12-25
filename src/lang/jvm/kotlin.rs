@@ -168,13 +168,16 @@ fn handle_kotlin_import(
 
     if is_wildcard {
         let raw_spec = format!("{name}.*");
-        unresolved.push(UnresolvedImport {
-            file: from.to_string(),
-            line,
-            specifier: raw_spec.clone(),
-            reason: "kotlin wildcard import".to_string(),
-        });
-        if let Some(target) = resolve_wildcard_target(jvm, from, own_dir, &name, false, scanned) {
+        let target = resolve_wildcard_target(jvm, from, own_dir, &name, false, scanned);
+        if !matches!(target, Some(ImportTarget::External(_))) {
+            unresolved.push(UnresolvedImport {
+                file: from.to_string(),
+                line,
+                specifier: raw_spec.clone(),
+                reason: "kotlin wildcard import".to_string(),
+            });
+        }
+        if let Some(target) = target {
             edges.push(make_jvm_edge(from, target, raw_spec, line, Vec::new()));
         }
         return;

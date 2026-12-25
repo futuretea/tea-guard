@@ -1,4 +1,4 @@
-use super::{git, PathExcluder};
+use super::{git, PathExcluder, BUILTIN_EXCLUDED_DIRS};
 use crate::config::AssetBudgetRule;
 use crate::model::{normalize_rel_path, AppError, AssetFileMeta};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -7,16 +7,6 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-
-const BUILTIN_EXCLUDED_DIRS: &[&str] = &[
-    "node_modules",
-    "vendor",
-    ".git",
-    "dist",
-    ".next",
-    "target",
-    "__pycache__",
-];
 
 /// Scan repository file metadata (size in bytes only; never reads file contents) for binary/asset
 /// budget checks. When `diff_base_ref` is `Some`, also marks added/modified/type-changed files and

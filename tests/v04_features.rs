@@ -40,14 +40,14 @@ fn go_local_replace_clears_orphans_and_enforces_graph_boundaries() {
     let cfg_dir = TempDir::new().unwrap();
     fs::create_dir_all(repo.path().join("cmd/app")).unwrap();
     fs::create_dir_all(repo.path().join("internal/ui")).unwrap();
-    fs::create_dir_all(repo.path().join("third_party/yaml.v3")).unwrap();
+    fs::create_dir_all(repo.path().join("local_deps/yaml.v3")).unwrap();
     fs::write(
         repo.path().join("go.mod"),
-        "module example.com/demo\n\nreplace gopkg.in/yaml.v3 => ./third_party/yaml.v3\n",
+        "module example.com/demo\n\nreplace gopkg.in/yaml.v3 => ./local_deps/yaml.v3\n",
     )
     .unwrap();
     fs::write(
-        repo.path().join("third_party/yaml.v3/yaml.go"),
+        repo.path().join("local_deps/yaml.v3/yaml.go"),
         "package yaml\nfunc Parse() {}\n",
     )
     .unwrap();
@@ -69,19 +69,19 @@ graph:
   forbid_imports:
     - name: ui-no-yaml
       from: ["internal/ui/**"]
-      to: ["third_party/yaml.v3/**"]
+      to: ["local_deps/yaml.v3/**"]
 "#,
     )
     .unwrap();
     common::git_commit_all(repo.path(), "init");
 
-    // 1. Report must NOT flag third_party/yaml.v3/yaml.go as orphan
+    // 1. Report must NOT flag local_deps/yaml.v3/yaml.go as orphan
     let rep = common::run_cli(repo.path(), cfg_dir.path(), &["report", "--format", "json"]);
     assert_eq!(rep.status.code(), Some(0));
     let rjson: serde_json::Value = serde_json::from_slice(&rep.stdout).unwrap();
     let orphans = rjson["orphan_files"].as_array().unwrap();
     assert!(
-        !orphans.iter().any(|o| o["file"].as_str() == Some("third_party/yaml.v3/yaml.go")),
+        !orphans.iter().any(|o| o["file"].as_str() == Some("local_deps/yaml.v3/yaml.go")),
         "replaced Go module should be referenced, not orphan: {orphans:?}"
     );
 

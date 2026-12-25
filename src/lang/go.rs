@@ -25,71 +25,37 @@ pub(crate) struct GoResolverConfig {
 }
 
 impl GoResolverConfig {
-    pub fn load(repo_root: &Path, cfg: &GoLangConfig) -> Result<Self, AppError> {
+    pub fn load(
+        repo_root: &Path,
+        scanned_files: &HashSet<String>,
+        cfg: &GoLangConfig,
+    ) -> Result<Self, AppError> {
         let mut modules = Vec::new();
         let mut seen = HashSet::new();
-
-        let (go_mod_opt, root_dir, explicit) = match &cfg.go_mod {
-            Some(rel) => {
-                let confined = resolve_confined_rel_path(repo_root, rel, "languages.go.go_mod")?;
-                let norm = normalize_rel_path(rel);
-                (confined, parent_dir(&norm).to_string(), true)
-            }
-            None => (
-                resolve_confined_file(repo_root, &repo_root.join("go.mod"), "go.mod")?,
-                String::new(),
-                false,
-            ),
-        };
-
         let canon_root = fs::canonicalize(repo_root).ok();
 
-        // Load go.work replaces first so workspace-level replaces override go.mod replaces.
         let go_work_content = load_go_work_content(repo_root)?;
         if let Some(ref content) = go_work_content {
             let work_replaces = parse_replace_directives(content);
             register_local_replaces(
-                repo_root,
-                canon_root.as_deref(),
-                "",
-                &work_replaces,
-                &mut seen,
-                &mut modules,
+                repo_root, canon_root.as_deref(), "", &work_replaces, &mut seen, &mut modules,
             );
         }
 
-        if let Some(go_mod_path) = go_mod_opt {
-            register_go_mod(
-                repo_root,
-                canon_root.as_deref(),
-                &go_mod_path,
-                &root_dir,
-                explicit,
-                &mut seen,
-                &mut modules,
-            )?;
-        } else if explicit {
-            return Err(AppError::Config(format!(
-                "configured go.mod not found: {}",
-                cfg.go_mod.as_deref().unwrap_or("")
-            )));
-        }
-
+        let explicit = load_primary_go_mod(
+            repo_root, canon_root.as_deref(), cfg, &mut seen, &mut modules,
+        )?;
         if let Some(ref content) = go_work_content {
-            load_go_work_uses(
-                repo_root,
-                canon_root.as_deref(),
-                content,
-                &mut seen,
-                &mut modules,
+            load_go_work_uses(repo_root, canon_root.as_deref(), content, &mut seen, &mut modules)?;
+        }
+        if !explicit {
+            discover_nested_go_mods(
+                repo_root, canon_root.as_deref(), scanned_files, &mut seen, &mut modules,
             )?;
         }
 
         modules.sort_by(|a, b| {
-            b.mod_path
-                .len()
-                .cmp(&a.mod_path.len())
-                .then_with(|| a.mod_path.cmp(&b.mod_path))
+            b.mod_path.len().cmp(&a.mod_path.len()).then_with(|| a.mod_path.cmp(&b.mod_path))
         });
         Ok(Self { modules })
     }
@@ -162,6 +128,68 @@ fn load_go_work_content(repo_root: &Path) -> Result<Option<String>, AppError> {
         return Ok(None);
     };
     Ok(fs::read_to_string(&go_work_path).ok())
+}
+
+fn load_primary_go_mod(
+    repo_root: &Path,
+    canon_root: Option<&Path>,
+    cfg: &GoLangConfig,
+    seen: &mut HashSet<String>,
+    modules: &mut Vec<GoModule>,
+) -> Result<bool, AppError> {
+    let (go_mod_opt, root_dir, explicit) = match &cfg.go_mod {
+        Some(rel) => {
+            let confined = resolve_confined_rel_path(repo_root, rel, "languages.go.go_mod")?;
+            (confined, parent_dir(&normalize_rel_path(rel)).to_string(), true)
+        }
+        None => (
+            resolve_confined_file(repo_root, &repo_root.join("go.mod"), "go.mod")?,
+            String::new(),
+            false,
+        ),
+    };
+    if let Some(go_mod_path) = go_mod_opt {
+        register_go_mod(repo_root, canon_root, &go_mod_path, &root_dir, explicit, seen, modules)?;
+    } else if explicit {
+        return Err(AppError::Config(format!(
+            "configured go.mod not found: {}",
+            cfg.go_mod.as_deref().unwrap_or("")
+        )));
+    }
+    Ok(explicit)
+}
+
+fn discover_nested_go_mods(
+    repo_root: &Path,
+    canon_root: Option<&Path>,
+    scanned_files: &HashSet<String>,
+    seen: &mut HashSet<String>,
+    modules: &mut Vec<GoModule>,
+) -> Result<(), AppError> {
+    let mut mod_rels: Vec<&str> = scanned_files
+        .iter()
+        .map(String::as_str)
+        .filter(|rel| rel.ends_with("/go.mod"))
+        .collect();
+    mod_rels.sort_unstable();
+    for rel in mod_rels {
+        let rel_dir = parent_dir(rel);
+        let sub_candidate = repo_root.join(rel);
+        if let Some(sub_mod) =
+            resolve_confined_file(repo_root, &sub_candidate, "nested go.mod")?
+        {
+            let _ = register_go_mod(
+                repo_root,
+                canon_root,
+                &sub_mod,
+                rel_dir,
+                false,
+                seen,
+                modules,
+            );
+        }
+    }
+    Ok(())
 }
 
 fn load_go_work_uses(

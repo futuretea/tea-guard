@@ -159,3 +159,31 @@ fn handles_gfm_footnotes_bracket_prose_escaped_links_and_comparison_before_autol
     assert_eq!((hits[1].0, hits[1].1), ("docs/local-path-link", 4));
     assert!(hits[1].2.contains("file:///tmp/leaked.log"), "{hits:#?}");
 }
+
+#[test]
+fn inline_backtick_paths_fall_back_to_document_directory_in_subprojects() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
+    std::fs::create_dir_all(dir.path().join("desktop-native/scripts")).unwrap();
+    std::fs::write(dir.path().join("scripts/root.sh"), "#!/bin/sh\n").unwrap();
+    std::fs::write(dir.path().join("desktop-native/scripts/package.sh"), "#!/bin/sh\n").unwrap();
+
+    let doc = concat!(
+        "Run `scripts/package.sh` from desktop-native, or `scripts/root.sh` from repo root.\n",
+        "Missing script: `scripts/does-not-exist.sh`.\n",
+    );
+    let files = vec![
+        snap("scripts/root.sh", "#!/bin/sh\n"),
+        snap("desktop-native/scripts/package.sh", "#!/bin/sh\n"),
+        snap("desktop-native/PACKAGING.md", doc),
+    ];
+    let cfg = DocsConfig {
+        paths: vec!["desktop-native/PACKAGING.md".into()],
+        ..Default::default()
+    };
+
+    let diags = run_docs(dir.path(), &cfg, &files).unwrap();
+    assert_eq!(diags.len(), 1, "subproject-relative backtick path must resolve: {diags:#?}");
+    assert_eq!(diags[0].rule_id, "docs/broken-path");
+    assert!(diags[0].message.contains("does-not-exist.sh"), "{diags:#?}");
+}

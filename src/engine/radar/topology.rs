@@ -1,7 +1,8 @@
 use crate::config::RadarConfig;
 use crate::model::{
     normalize_rel_path, DependencySummary, DirCycleEntry, DirDependencyEntry, DirDepthEntry,
-    DirMetricEntry, ImportEdge, ImportTarget, MixedNamingDir, RadarInput, StructureSummary,
+    DirMetricEntry, ImportEdge, ImportTarget, Language, MixedNamingDir, RadarInput,
+    StructureSummary,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -140,6 +141,9 @@ pub(super) fn compute_structure_summary(
 fn detect_mixed_naming(dir: &str, filenames: &[String]) -> Option<MixedNamingDir> {
     let mut style_samples: BTreeMap<&'static str, String> = BTreeMap::new();
     for name in filenames {
+        if Language::from_path(name).is_none() {
+            continue;
+        }
         if let Some(style) = classify_naming_style(name) {
             style_samples.entry(style).or_insert_with(|| name.clone());
         }
@@ -152,6 +156,82 @@ fn detect_mixed_naming(dir: &str, filenames: &[String]) -> Option<MixedNamingDir
         styles: style_samples.keys().map(|s| (*s).to_string()).collect(),
         sample_names: style_samples.into_values().collect(),
     })
+}
+
+/// Swift files within the same compilation target reference each other without `import`.
+/// When a target contains an entrypoint (`@main`, `main.swift`, `*App.swift`, etc.),
+/// mark that target root active so sibling target files are not flagged as orphans.
+pub(super) fn collect_active_swift_targets(
+    input: &RadarInput,
+    is_entry: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut project_roots: Vec<String> = collect_swift_project_roots(input).into_iter().collect();
+    project_roots.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+
+    let mut targets = BTreeSet::new();
+    for sf in &input.source_files {
+        if sf.language != "swift" {
+            continue;
+        }
+        let norm = normalize_rel_path(&sf.file);
+        if !is_entry(&norm) {
+            continue;
+        }
+        if let Some(root) = swift_target_root(&norm, &project_roots) {
+            targets.insert(root);
+        }
+    }
+    targets.into_iter().collect()
+}
+
+fn collect_swift_project_roots(input: &RadarInput) -> BTreeSet<String> {
+    let mut roots = BTreeSet::new();
+    for raw in input.file_lines.keys() {
+        let norm = normalize_rel_path(raw);
+        let fname = norm.rsplit('/').next().unwrap_or(&norm);
+        if matches!(fname, "Package.swift" | "project.yml") {
+            let dir = parent_dir(&norm);
+            roots.insert(if dir == "." { String::new() } else { dir });
+            continue;
+        }
+        let segs: Vec<&str> = norm.split('/').collect();
+        for (idx, seg) in segs.iter().enumerate() {
+            if seg.ends_with(".xcodeproj") || seg.ends_with(".xcworkspace") {
+                roots.insert(segs[..idx].join("/"));
+                break;
+            }
+        }
+    }
+    roots
+}
+
+fn swift_target_root(norm: &str, project_roots: &[String]) -> Option<String> {
+    let segs: Vec<&str> = norm.split('/').collect();
+    for (idx, &seg) in segs.iter().enumerate() {
+        if matches!(seg, "Sources" | "Modules") && idx + 2 < segs.len() {
+            return Some(segs[..=idx + 1].join("/"));
+        }
+    }
+    for proj in project_roots {
+        let rest = if proj.is_empty() {
+            Some(norm)
+        } else {
+            norm.strip_prefix(&format!("{proj}/"))
+        };
+        if let Some(sub) = rest {
+            return sub.split_once('/').map(|(target, _)| {
+                if proj.is_empty() {
+                    target.to_string()
+                } else {
+                    format!("{proj}/{target}")
+                }
+            });
+        }
+    }
+    if segs.len() >= 2 && !matches!(segs[0], "Tests" | "tests" | "src") {
+        return Some(segs[0].to_string());
+    }
+    None
 }
 
 fn collect_cross_dir_edges(

@@ -78,9 +78,15 @@ fn jvm_wildcards_emit_external_edges_without_misclassifying_same_package() {
             "{suffix} misclassified same-package wildcard as External: {:?}",
             pf.imports
         );
+        assert_eq!(
+            pf.unresolved_imports.len(),
+            1,
+            "{suffix} should record only internal/same-package wildcards as unresolved (not external): {:?}",
+            pf.unresolved_imports
+        );
         assert!(
-            pf.unresolved_imports.len() >= 2,
-            "{suffix} should still record unresolved wildcards: {:?}",
+            pf.unresolved_imports[0].specifier.starts_with("com.acme.svc."),
+            "{suffix} unexpected unresolved specifier: {:?}",
             pf.unresolved_imports
         );
     }

@@ -290,3 +290,36 @@ fn dual_thresholds_emit_warn_with_distinct_fingerprint_and_error_without_duplica
     assert!(f_diags.iter().any(|d| d.rule_id == "size/func-lines" && d.severity == Severity::Warn));
     assert!(f_diags.iter().any(|d| d.rule_id == "size/func-cyclomatic" && d.severity == Severity::Warn));
 }
+
+#[test]
+fn size_skips_non_source_data_and_doc_files() {
+    let cfg = SizeConfig {
+        max_file_lines: 10,
+        ..SizeConfig::default()
+    };
+    let files = vec![
+        FileSnapshot {
+            rel_path: "locales/en.json".into(),
+            content: make_lines(50),
+            line_count: 50,
+        },
+        FileSnapshot {
+            rel_path: "docs/guide.md".into(),
+            content: make_lines(50),
+            line_count: 50,
+        },
+        FileSnapshot {
+            rel_path: "testdata/fixture.golden".into(),
+            content: make_lines(50),
+            line_count: 50,
+        },
+        FileSnapshot {
+            rel_path: "src/big.go".into(),
+            content: make_lines(15),
+            line_count: 15,
+        },
+    ];
+    let diags = run_size(&cfg, &files, &HashMap::new(), None).unwrap();
+    assert_eq!(diags.len(), 1, "only source files should trigger size/file-lines: {diags:?}");
+    assert_eq!(diags[0].file, "src/big.go");
+}

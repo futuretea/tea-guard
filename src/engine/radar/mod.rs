@@ -6,7 +6,7 @@ mod topology;
 use crate::config::{GraphConfig, RadarConfig};
 use crate::model::{
     is_test_path, normalize_rel_path, CommitEntry, FileGrowthEntry, FixStreakAlert, HotspotEntry,
-    ImportTarget, OrphanEntry, RadarInput, RadarReport, ZombieRule,
+    ImportTarget, Language, OrphanEntry, RadarInput, RadarReport, ZombieRule,
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -269,11 +269,33 @@ fn normalize_pkg_dir(pkg: &str) -> String {
     }
 }
 
+fn is_swift_target_entrypoint(norm: &str, entrypoint_files: &BTreeSet<String>) -> bool {
+    if is_test_path(norm) {
+        return false;
+    }
+    let top = norm.split('/').next().unwrap_or("");
+    if matches!(top, "bin" | "scripts" | "examples" | "benches") {
+        return false;
+    }
+    let fname = norm.rsplit('/').next().unwrap_or(norm);
+    if fname == "Package.swift" {
+        return false;
+    }
+    entrypoint_files.contains(norm)
+        || matches!(fname, "main.swift" | "App.swift" | "AppDelegate.swift" | "SceneDelegate.swift")
+        || fname.ends_with("App.swift")
+}
+
 fn compute_orphans(cfg: &RadarConfig, input: &RadarInput) -> (usize, Vec<OrphanEntry>) {
     if input.source_files.is_empty() {
         return (0, Vec::new());
     }
-    let (referenced_files, referenced_pkgs) = collect_referenced_targets(input);
+    let (referenced_files, mut referenced_pkgs) = collect_referenced_targets(input);
+    for target in topology::collect_active_swift_targets(input, |norm| {
+        is_swift_target_entrypoint(norm, &input.entrypoint_files)
+    }) {
+        referenced_pkgs.insert(target);
+    }
     let referenced_header_stems: HashSet<String> = referenced_files
         .iter()
         .filter_map(|p| c_cpp_header_stem(p))
@@ -453,13 +475,26 @@ fn format_commit_ref(commit: &CommitEntry) -> String {
 }
 
 fn compute_hotspots(cfg: &RadarConfig, input: &RadarInput) -> Vec<HotspotEntry> {
+    let filter_to_source = input
+        .source_files
+        .iter()
+        .any(|sf| input.file_in_scope(&normalize_rel_path(&sf.file)))
+        || input
+            .file_lines
+            .keys()
+            .any(|p| {
+                let norm = normalize_rel_path(p);
+                input.file_in_scope(&norm) && Language::from_path(&norm).is_some()
+            });
     let mut touch_counts: BTreeMap<String, usize> = BTreeMap::new();
     for commit in &input.git_history.commits {
         let touched: BTreeSet<String> = commit
             .files
             .iter()
             .map(|(p, _, _)| normalize_rel_path(p))
-            .filter(|p| input.file_in_scope(p))
+            .filter(|p| {
+                input.file_in_scope(p) && (!filter_to_source || Language::from_path(p).is_some())
+            })
             .collect();
         for file in touched {
             *touch_counts.entry(file).or_insert(0) += 1;

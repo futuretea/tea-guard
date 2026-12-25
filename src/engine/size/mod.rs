@@ -6,7 +6,7 @@ use crate::config::SizeConfig;
 use crate::lang::{extract_functions_from_str, ParsedFile};
 use crate::model::{
     is_test_path, normalize_rel_path, AppError, Diagnostic, DiffBaseline, EngineKind, FileSnapshot,
-    FunctionMetric, RuleMatchCount, Severity, StaleOverrideEntry,
+    FunctionMetric, Language, RuleMatchCount, Severity, StaleOverrideEntry,
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::collections::HashMap;
@@ -84,7 +84,8 @@ pub fn run_size(
 
     for file in files {
         let rel = normalize_rel_path(&file.rel_path);
-        if (cfg.exclude_tests && is_test_path(&rel))
+        if Language::from_path(&rel).is_none()
+            || (cfg.exclude_tests && is_test_path(&rel))
             || exclude.is_match(rel.as_str())
             || baseline.is_some_and(|b| !b.changed_files.contains(&rel))
         {
@@ -143,7 +144,8 @@ pub fn collect_rule_matches(cfg: &SizeConfig, file_paths: &[String]) -> Vec<Rule
                         .iter()
                         .filter(|p| {
                             let rel = normalize_rel_path(p);
-                            let skipped = exclude.as_ref().is_some_and(|e| e.is_match(rel.as_str()))
+                            let skipped = Language::from_path(&rel).is_none()
+                                || exclude.as_ref().is_some_and(|e| e.is_match(rel.as_str()))
                                 || (cfg.exclude_tests && is_test_path(&rel));
                             !skipped && m.is_match(rel.as_str())
                         })
@@ -261,7 +263,8 @@ pub fn collect_stale_overrides(
             .iter()
             .filter(|f| {
                 let rel = normalize_rel_path(&f.rel_path);
-                let skip = exclude.is_match(rel.as_str())
+                let skip = Language::from_path(&rel).is_none()
+                    || exclude.is_match(rel.as_str())
                     || (cfg.exclude_tests && is_test_path(&rel));
                 !skip && set.is_match(rel.as_str())
             })
@@ -293,7 +296,13 @@ fn count_glob_matches(glob_str: &str, file_paths: &[String]) -> usize {
         .ok()
         .map(|g| {
             let m = g.compile_matcher();
-            file_paths.iter().filter(|p| m.is_match(normalize_rel_path(p))).count()
+            file_paths
+                .iter()
+                .filter(|p| {
+                    let rel = normalize_rel_path(p);
+                    Language::from_path(&rel).is_some() && m.is_match(rel)
+                })
+                .count()
         })
         .unwrap_or(0)
 }
