@@ -10,7 +10,7 @@ mod self_test;
 
 use crate::cli::{CheckArgs, Cli, Commands};
 use crate::config::{self, EffectiveConfig, EmptyRuleAction};
-use crate::engine::{class, co_change, docs, graph, openapi, pattern, plugin, size, sql, structure};
+use crate::engine::{class, co_change, docs, graph, openapi, pattern, plugin, size, sql, structure, sync};
 use crate::fs::{self, classfiles, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
@@ -172,42 +172,39 @@ fn run_contract_engines(
     class_ctx: &class::ClassRunContext<'_>,
     config_file: &str,
 ) -> Result<(Vec<Diagnostic>, Vec<String>), AppError> {
-    let run_struct = || {
+    let run_struct = || -> Result<Vec<Diagnostic>, AppError> {
         let mut d = structure::run_structure(repo_root, &cfg.structure, files)?;
+        d.extend(structure::run_frozen_paths(&cfg.structure.frozen_paths, baseline)?);
         d.extend(structure::run_workspace_deps(&cfg.structure.workspace_deps, files, config_file)?);
-        Ok::<Vec<Diagnostic>, AppError>(d)
+        Ok(d)
     };
-    let run_doc = || {
+    let run_doc = || -> Result<Vec<Diagnostic>, AppError> {
         let mut d = docs::run_docs(repo_root, &cfg.docs, files)?;
-        d.extend(docs::run_coverage(&cfg.docs, files, config_file)?);
-        Ok::<Vec<Diagnostic>, AppError>(d)
+        d.extend(docs::run_coverage(&cfg.docs, files, baseline, config_file)?);
+        Ok(d)
     };
-    let (structure_res, (docs_res, (co_change_res, (openapi_res, (sql_res, class_res))))) =
-        rayon::join(run_struct, || {
-            rayon::join(run_doc, || {
+    let run_sync_co = || -> Result<Vec<Diagnostic>, AppError> {
+        let mut d = co_change::run_co_change(&cfg.co_change, files, baseline)?;
+        d.extend(sync::run_sync(&cfg.sync, files, baseline, config_file)?);
+        Ok(d)
+    };
+    let (s_res, (d_res, (sc_res, (oa_res, (sql_res, cls_res))))) = rayon::join(run_struct, || {
+        rayon::join(run_doc, || {
+            rayon::join(run_sync_co, || {
                 rayon::join(
-                    || co_change::run_co_change(&cfg.co_change, files, baseline),
-                    || {
-                        rayon::join(
-                            || openapi::run_openapi(&cfg.openapi, files),
-                            || {
-                                rayon::join(
-                                    || sql::run_sql(&cfg.sql, files, baseline, config_file),
-                                    || class::run_class(&cfg.class, class_ctx),
-                                )
-                            },
-                        )
-                    },
+                    || openapi::run_openapi(&cfg.openapi, files),
+                    || rayon::join(|| sql::run_sql(&cfg.sql, files, baseline, config_file), || class::run_class(&cfg.class, class_ctx)),
                 )
             })
-        });
+        })
+    });
     let mut diags = Vec::new();
-    diags.extend(structure_res?);
-    diags.extend(docs_res?);
-    diags.extend(co_change_res?);
-    diags.extend(openapi_res?);
+    diags.extend(s_res?);
+    diags.extend(d_res?);
+    diags.extend(sc_res?);
+    diags.extend(oa_res?);
     diags.extend(sql_res?);
-    let class_out = class_res?;
+    let class_out = cls_res?;
     diags.extend(class_out.diagnostics);
     Ok((diags, class_out.warnings))
 }

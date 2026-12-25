@@ -1,7 +1,9 @@
+mod frozen;
 #[cfg(test)]
 mod tests;
 mod workspace_deps;
 
+pub use frozen::run_frozen_paths;
 pub use workspace_deps::run_workspace_deps;
 
 use crate::config::{StructureConfig, StructureDirOverride};
@@ -97,6 +99,7 @@ pub fn collect_rule_matches(cfg: &StructureConfig, file_paths: &[String]) -> Vec
             matched_files: matched,
         });
     }
+    out.extend(frozen::collect_frozen_rule_matches(&cfg.frozen_paths, file_paths));
     out
 }
 

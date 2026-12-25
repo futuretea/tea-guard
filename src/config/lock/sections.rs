@@ -368,6 +368,7 @@ pub(super) fn check_structure_lock(
             }
         }
     }
+    super::sync::check_frozen_paths_lock(&p.frozen_paths, &m.frozen_paths, locked)?;
     check_workspace_deps_lock(&p.workspace_deps, &m.workspace_deps, locked)
 }
 
@@ -482,7 +483,11 @@ fn check_docs_coverage_lock(
     for pr in parent {
         let rid = format!("docs/coverage/{}", pr.name);
         let stale_rid = format!("docs/coverage-stale-allowlist/{}", pr.name);
-        if !is_rule_locked(locked, &rid) && !is_rule_locked(locked, &stale_rid) {
+        let dangling_rid = format!("docs/coverage-dangling/{}", pr.name);
+        if !is_rule_locked(locked, &rid)
+            && !is_rule_locked(locked, &stale_rid)
+            && !is_rule_locked(locked, &dangling_rid)
+        {
             continue;
         }
         let Some(mr) = merged.iter().find(|r| r.name == pr.name) else {
@@ -491,7 +496,10 @@ fn check_docs_coverage_lock(
             )));
         };
         if mr.extract != pr.extract
+            || mr.extract_template != pr.extract_template
             || mr.mask_comments != pr.mask_comments
+            || (!pr.diff_new_only && mr.diff_new_only)
+            || (pr.forbid_dangling_targets && !mr.forbid_dangling_targets)
             || mr.severity > pr.severity
         {
             return Err(AppError::Config(format!(

@@ -1,8 +1,10 @@
 mod graph_pattern;
 mod sql;
+mod sync;
 
 pub(crate) use graph_pattern::{validate_graph, validate_pattern_rules, validate_primitives};
 pub(crate) use sql::validate_sql;
+pub(crate) use sync::{validate_frozen_paths, validate_sync};
 
 use crate::config::schema::{
     validate_glob, validate_globs, CoChangeRule, DocsConfig, PluginConfig, RadarConfig, SizeConfig,
@@ -174,6 +176,7 @@ pub(crate) fn validate_structure(structure: &StructureConfig) -> Result<(), AppE
         "structure.workspace_deps.exclude_workspaces",
         &structure.workspace_deps.exclude_workspaces,
     )?;
+    validate_frozen_paths(&structure.frozen_paths)?;
     for (i, item) in structure.workspace_deps.allowlist.iter().enumerate() {
         if item.trim().is_empty() {
             return Err(AppError::Config(format!(
@@ -241,12 +244,15 @@ fn validate_docs_coverage(rules: &[crate::config::schema::DocsCoverageRule]) -> 
                 rule.name
             )));
         }
-        Regex::new(&rule.extract).map_err(|err| {
+        let extract_re = Regex::new(&rule.extract).map_err(|err| {
             AppError::Config(format!(
                 "invalid regex in `docs.coverage[{i}].extract` (name '{}'): {err}",
                 rule.name
             ))
         })?;
+        if let Some(ref tpl) = rule.extract_template {
+            validate_extract_template(i, &rule.name, tpl, extract_re.captures_len())?;
+        }
         validate_docs_coverage_targets(i, rule)?;
         for (k, entry) in rule.allowlist.iter().enumerate() {
             if entry.trim().is_empty() {
@@ -296,6 +302,84 @@ fn validate_docs_coverage_targets(
                 ))
             })?;
         }
+        if let Some(ref ext) = target.extract {
+            if ext.trim().is_empty() {
+                return Err(AppError::Config(format!(
+                    "`docs.coverage[{i}].require_in[{j}].extract` (name '{}') must not be empty",
+                    rule.name
+                )));
+            }
+            Regex::new(ext).map_err(|err| {
+                AppError::Config(format!(
+                    "invalid regex in `docs.coverage[{i}].require_in[{j}].extract` (name '{}'): {err}",
+                    rule.name
+                ))
+            })?;
+        }
+    }
+    if rule.forbid_dangling_targets && !rule.require_in.iter().any(|t| t.extract.is_some()) {
+        return Err(AppError::Config(format!(
+            "`docs.coverage[{i}].forbid_dangling_targets: true` (name '{}') requires at least one `require_in[].extract` regex",
+            rule.name
+        )));
+    }
+    Ok(())
+}
+
+fn validate_extract_template(
+    i: usize,
+    name: &str,
+    tpl: &str,
+    captures_len: usize,
+) -> Result<(), AppError> {
+    if tpl.trim().is_empty() {
+        return Err(AppError::Config(format!(
+            "`docs.coverage[{i}].extract_template` (name '{name}') must not be empty"
+        )));
+    }
+    let bytes = tpl.as_bytes();
+    let mut pos = 0;
+    let mut found_placeholder = false;
+    while pos < bytes.len() {
+        if bytes[pos] != b'{' {
+            pos += 1;
+            continue;
+        }
+        let Some(rel_end) = tpl[pos + 1..].find('}') else {
+            return Err(AppError::Config(format!(
+                "unclosed '{{' in `docs.coverage[{i}].extract_template` (name '{name}')"
+            )));
+        };
+        let inner = &tpl[pos + 1..pos + 1 + rel_end];
+        let (idx_str, modifier) = match inner.split_once(':') {
+            Some((a, b)) => (a, Some(b)),
+            None => (inner, None),
+        };
+        let cap_idx: usize = idx_str.parse().map_err(|_| {
+            AppError::Config(format!(
+                "invalid capture placeholder '{{{inner}}}' in `docs.coverage[{i}].extract_template` (name '{name}')"
+            ))
+        })?;
+        if cap_idx == 0 || cap_idx >= captures_len {
+            return Err(AppError::Config(format!(
+                "capture index {{{cap_idx}}} out of range in `docs.coverage[{i}].extract_template` (name '{name}'); regex has {} capture group(s)",
+                captures_len.saturating_sub(1)
+            )));
+        }
+        if let Some(m) = modifier {
+            if !matches!(m, "upper" | "lower") {
+                return Err(AppError::Config(format!(
+                    "unsupported modifier ':{m}' in `docs.coverage[{i}].extract_template` (name '{name}'); expected ':upper' or ':lower'"
+                )));
+            }
+        }
+        found_placeholder = true;
+        pos += rel_end + 2;
+    }
+    if !found_placeholder {
+        return Err(AppError::Config(format!(
+            "`docs.coverage[{i}].extract_template` (name '{name}') must reference at least one capture group like '{{1}}'"
+        )));
     }
     Ok(())
 }

@@ -3,6 +3,7 @@ pub mod governance;
 pub mod openapi;
 mod rules;
 pub mod sql;
+pub mod sync;
 
 pub use class::{
     ClassArchRule, ClassConfig, ClassModifierKind, ClassRuleForbid, ClassRuleMust, ClassSelector,
@@ -19,6 +20,7 @@ pub use sql::{
     parse_sql_version_segments, SqlConfig, SqlDialectKind, SqlMultiTenantConfig, SqlPresetKind,
     SqlRequiredIndex,
 };
+pub use sync::{FrozenPathRule, KeyParityRule, MirrorRule, SyncConfig};
 
 use crate::model::{AppError, Severity};
 use globset::GlobBuilder;
@@ -265,6 +267,7 @@ pub struct EffectiveConfig {
     pub structure: StructureConfig,
     pub docs: DocsConfig,
     pub co_change: Vec<CoChangeRule>,
+    pub sync: SyncConfig,
     pub openapi: OpenApiConfig,
     pub sql: SqlConfig,
     pub class: ClassConfig,

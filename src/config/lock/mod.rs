@@ -1,4 +1,7 @@
 mod sections;
+mod sync;
+
+pub(crate) use sync::expand_locked_sync;
 
 use crate::config::schema::{
     is_known_preset, is_rule_locked, DocsCoverageRule, EffectiveConfig, LockedConfig, PrimitiveRule,
@@ -53,20 +56,27 @@ pub(crate) fn expand_locked_docs_coverage(
         return;
     }
     let mut extra = Vec::new();
-    if is_rule_locked(locked, "docs/coverage") {
-        extra.push("docs/coverage-stale-allowlist".to_string());
-    }
-    if is_rule_locked(locked, "docs/coverage-stale-allowlist") {
+    let any_family_locked = is_rule_locked(locked, "docs/coverage")
+        || is_rule_locked(locked, "docs/coverage-stale-allowlist")
+        || is_rule_locked(locked, "docs/coverage-dangling");
+    if any_family_locked {
         extra.push("docs/coverage".to_string());
+        extra.push("docs/coverage-stale-allowlist".to_string());
+        extra.push("docs/coverage-dangling".to_string());
     }
     for rule in coverage {
         let rid = format!("docs/coverage/{}", rule.name);
         let stale_rid = format!("docs/coverage-stale-allowlist/{}", rule.name);
-        if is_rule_locked(locked, &rid) {
-            extra.push(stale_rid.clone());
-        }
-        if is_rule_locked(locked, &stale_rid) {
+        let dangling_rid = format!("docs/coverage-dangling/{}", rule.name);
+        let any_rule_locked = is_rule_locked(locked, &rid)
+            || is_rule_locked(locked, &stale_rid)
+            || is_rule_locked(locked, &dangling_rid);
+        if any_rule_locked {
             extra.push(rid);
+            extra.push(stale_rid);
+            if rule.forbid_dangling_targets || is_rule_locked(locked, &dangling_rid) {
+                extra.push(dangling_rid);
+            }
         }
     }
     let mut seen: HashSet<String> = locked.rules.iter().cloned().collect();
@@ -131,6 +141,7 @@ pub(crate) fn enforce_locked_against_ancestor(
     sections::check_openapi_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_class_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_structure_lock(ancestor_eff, merged_eff, locked)?;
+    sync::check_sync_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_docs_and_meta_lock(ancestor_eff, merged_eff, locked)?;
     Ok(())
 }

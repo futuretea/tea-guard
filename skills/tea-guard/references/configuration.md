@@ -23,6 +23,7 @@ Complete offline schema reference for `tea-guard.yaml` (`version: 1`). Every sec
 | `structure` | object | `{}` | Directory caps/tombstones and monorepo `workspace_deps`. |
 | `docs` | object | `{}` | Broken path/link, local-path leak, CJK bold, and symbol `coverage` checks. |
 | `co_change` | list | `[]` | Diff-mode cross-file synchronization contracts. |
+| `sync` | object | `{}` | Deterministic content `mirrors` and structured `key_parity` gates. |
 | `openapi` | object | `{}` | Pure-static OpenAPI 3.0/3.1 contract gate. |
 | `sql` | object | `{}` | Pure-static SQL DDL & migration replay gate. |
 | `class` | object | `{}` | Pure-Rust JVM `.class` bytecode architecture gate. |
@@ -89,17 +90,22 @@ primitives:
 
 ### `structure`
 
-Fields: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths`, `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, `overrides: [{ path, max_files, max_subdirs }]`, and `workspace_deps: { enabled: false, check_version_drift: true, require_catalog: true, exclude_workspaces, allowlist, severity }` (JS/TS pnpm/package.json workspaces and Cargo workspaces).
+Fields: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths`, `frozen_paths: [{ name, paths, exclude, allow_delete: true, severity, why, hint }]` (diff-mode read-only freeze gate `structure/frozen-path/<name>`), `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, `overrides: [{ path, max_files, max_subdirs }]`, and `workspace_deps: { enabled: false, check_version_drift: true, require_catalog: true, exclude_workspaces, allowlist, severity }` (JS/TS pnpm/package.json workspaces and Cargo workspaces).
 
 ### `docs`
 
-Fields: `paths`, `exclude`, `roots`, `ignore_patterns`, `check_unrendered_bold: false`, and `coverage[]`: `{ name, from, exclude, extract, mask_comments: true, require_in: [{ paths, pattern }], allowlist, severity, why, hint }`.
-- `extract` is a regex with a capture group; `{symbol}` in `require_in[].pattern` matches the extracted symbol.
+Fields: `paths`, `exclude`, `roots`, `ignore_patterns`, `check_unrendered_bold: false`, and `coverage[]`: `{ name, from, exclude, extract, extract_template, mask_comments: true, diff_new_only: false, forbid_dangling_targets: false, require_in: [{ paths, pattern, extract }], allowlist, severity, why, hint }`.
+- `extract` is a regex with capture group(s); optional `extract_template` (e.g. `"{1:upper} {2}"`) composes multiple groups; `{symbol}` in `require_in[].pattern` matches the extracted symbol; `diff_new_only: true` checks only newly added symbols in `--diff` mode; `forbid_dangling_targets: true` uses `require_in[].extract` to flag target declarations absent from source (`docs/coverage-dangling/<name>`).
 
 ### `co_change`
 
 List of `{ id, when, exclude, when_matching, require, require_all: false, severity, message, why, hint }` (`message` is required non-empty).
 - Supports `{name}` (single segment) and `{**name}` (0+ directory segments) captures across `when` and `require` without breaking `{a,b}` glob alternations; every placeholder used in `require` must be captured by every `when` pattern.
+
+### `sync`
+
+- `mirrors[]`: `{ name, source, target, exclude, ignore_line_endings: true, severity, why, hint }` (`sync/mirror/<name>`; supports `{name}` / `{**name}` placeholders).
+- `key_parity[]`: `{ name, base, targets, exclude, forbid_extra: true, forbid_empty: false, ignore_plural_suffixes, allowlist, severity, why, hint }` (`sync/key-parity/<name>` + `sync/key-parity-stale-allowlist/<name>` across `.json`, `.yaml`/`.yml`, `.toml`, `.strings`).
 
 ---
 

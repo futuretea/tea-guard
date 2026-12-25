@@ -95,6 +95,8 @@ fn short_tag_for_rule(rule_id: &str) -> String {
         "BOUNDARY".to_string()
     } else if rule_id.contains("docs/") {
         "DOCS".to_string()
+    } else if rule_id.contains("sync/") {
+        "SYNC".to_string()
     } else if rule_id.contains("sql/") {
         "SQL".to_string()
     } else if rule_id.contains("openapi/") {
@@ -157,7 +159,10 @@ fn attach_diagnostic_to_targets(
         msg: d.message.clone(),
         line: d.line,
     };
-    let is_dir_diag = (d.engine == EngineKind::Structure && d.rule_id != "structure/forbid-path")
+    let is_dir_diag = (d.engine == EngineKind::Structure
+        && d.rule_id != "structure/forbid-path"
+        && !d.rule_id.starts_with("structure/frozen-path/")
+        && !d.rule_id.starts_with("structure/workspace-dep-"))
         || !file_set.contains(&target);
     if !is_dir_diag {
         out.entry(target).or_default().push(entry);

@@ -30,6 +30,7 @@ This document is the complete reference for `tea-guard.yaml`. Every configuratio
 | `structure` | object | `{}` | Directory structure and naming hygiene rules. |
 | `docs` | object | `{}` | Repository path drift checker for Markdown and skill files. |
 | `co_change` | list | `[]` | Diff-mode cross-file synchronization contracts. |
+| `sync` | object | `{}` | Deterministic content mirror (`mirrors`) and structured key-set parity (`key_parity`) gates. |
 | `openapi` | object | `{}` | Pure-static OpenAPI 3.0/3.1 contract gate. |
 | `sql` | object | `{}` | Pure-static SQL DDL and migration contract gate. |
 | `class` | object | `{}` | Pure-Rust JVM `.class` bytecode architecture gate. |
@@ -121,7 +122,7 @@ Prevents silent "fake green" rules that match zero files or never trigger on vio
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `on_empty_rule` | `off` \| `warn` \| `error` | `off` | Emit `meta/empty-rule-match` when a configured rule's globs match 0 repository files (`error` is unsuppressible). |
-| `on_stale_ignore` | `off` \| `warn` \| `error` | `off` | In full-repository checks (`--all` / `tea-guard test`), emit `meta/stale-ignore` for unused or disabled `tea-guard:ignore` directives (`error` is unsuppressible; `co-change/*` stays exempt in `--all`). |
+| `on_stale_ignore` | `off` \| `warn` \| `error` | `off` | In full-repository checks (`--all` / `tea-guard test`), emit `meta/stale-ignore` for unused or disabled `tea-guard:ignore` directives (`error` is unsuppressible; diff-only `co-change/*` and `structure/frozen-path/*` stay exempt in `--all`). |
 | `on_stale_override` | `off` \| `warn` \| `error` | `off` | In full-repository checks (`--all` / `tea-guard test`), emit `meta/stale-override` for relaxed `size.overrides` or `structure.overrides` entries that no longer protect any over-limit file/directory (`error` is unsuppressible). |
 | `fixtures_dir` | string | `.tea-guard/tests` | Repository-relative directory (no symlinks) containing `tea-guard test` fixture suites. |
 
@@ -219,7 +220,9 @@ primitives:
 
 Directory hygiene, retired-path tombstones, and opt-in monorepo workspace dependency governance.
 
-Fields: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths`, `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, `overrides` (`{ path, max_files, max_subdirs }`), and `workspace_deps` (`{ enabled, check_version_drift, require_catalog, exclude_workspaces, allowlist, severity }`).
+Fields: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths`, `frozen_paths`, `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, `overrides` (`{ path, max_files, max_subdirs }`), and `workspace_deps` (`{ enabled, check_version_drift, require_catalog, exclude_workspaces, allowlist, severity }`).
+
+- `frozen_paths` (`[{ name, paths, exclude, allow_delete (default true), severity, why, hint }]`) enforces read-only freeze gates in `--diff` mode (`structure/frozen-path/<name>`): untouched retired files pass, adding or modifying frozen paths fails, and deletions pass by default unless `allow_delete: false`.
 
 - `workspace_deps` (opt-in, `enabled: false` by default) checks repository-root JS/TS workspaces (`pnpm-workspace.yaml` `catalog`/`catalogs` + `package.json#workspaces`) and repository-root Rust Cargo workspaces (`[workspace]` + `[workspace.dependencies]`) purely in-memory, emitting `structure/workspace-dep-drift`, `structure/workspace-dep-catalog`, and self-expiring `structure/workspace-dep-stale-allowlist`.
 
@@ -246,7 +249,7 @@ Opt-in broken repository path, Markdown link/local-path leak, CommonMark unrende
 
 - Validates inline backticked repository paths (`docs/broken-path`), Markdown inline links/images/reference definitions resolving to missing or escaping repository paths (`docs/broken-path`), and machine-local links (`file://`, Windows drive paths, `~/...`, and Unix local prefixes like `/Users/`, `/home/`, `/tmp/`) via `docs/local-path-link` while permitting origin-relative web paths like `/docs/intro`.
 - `check_unrendered_bold: true` (default `false`) flags closing `**` delimiters after punctuation that run directly into non-whitespace text (e.g. CJK particles), emitting `docs/unrendered-bold`.
-- `coverage` defines declarative cross-artifact symbol coverage rules (`{ name, from, exclude, extract, mask_comments, require_in: [{ paths, pattern }], allowlist, severity, why, hint }`) emitting `docs/coverage/<name>` and self-expiring `docs/coverage-stale-allowlist/<name>`.
+- `coverage` defines declarative cross-artifact symbol coverage rules (`{ name, from, exclude, extract, extract_template, mask_comments, diff_new_only, forbid_dangling_targets, require_in: [{ paths, pattern, extract }], allowlist, severity, why, hint }`) emitting `docs/coverage/<name>`, `docs/coverage-dangling/<name>` (when `forbid_dangling_targets: true` and `require_in[].extract` finds target declarations absent from source), and self-expiring `docs/coverage-stale-allowlist/<name>`. `extract_template` composes multi-group captures (e.g. `"{1:upper} {2}"`), and `diff_new_only: true` restricts `--diff` checks to newly added source symbols.
 - Fields: `paths`, `exclude`, `roots` (auto-inferred from non-hidden top-level repo directories when empty), `ignore_patterns`, `check_unrendered_bold`, `coverage`.
 
 ```yaml
@@ -284,6 +287,27 @@ co_change:
     require: ["npm/tea-guard/package.json"]
     require_all: true
     message: "Cargo.toml version changed without updating npm/tea-guard/package.json."
+```
+
+### `sync`
+
+Pure-static content consistency gates enforced in both `--all` and `--diff` modes (in `--diff` mode only pairs/targets affected by touched files are checked).
+
+- `mirrors[]`: `{ name, source, target, exclude, ignore_line_endings (default true), severity, why, hint }`. Supports `{name}` and `{**name}` placeholders across `source` and `target` (emitting `sync/mirror/<name>` on missing or drifted copies).
+- `key_parity[]`: `{ name, base, targets, exclude, forbid_extra (default true), forbid_empty (default false), ignore_plural_suffixes, allowlist, severity, why, hint }`. Flattens nested keys across `.json`, `.yaml`/`.yml`, `.toml`, and Apple `.strings` files, emitting `sync/key-parity/<name>` and self-expiring `sync/key-parity-stale-allowlist/<name>`. `ignore_plural_suffixes` (e.g. `["_one", "_few", "_many", "_other"]`) aligns CLDR plural families by stem across languages.
+
+```yaml
+sync:
+  mirrors:
+    - name: embedded-locales
+      source: "shared/locales/{stem}.json"
+      target: "desktop/internal/i18n/locales/{stem}.json"
+      hint: "Run desktop/scripts/sync-locales.sh"
+  key_parity:
+    - name: shared-locales
+      base: "shared/locales/en.json"
+      targets: ["shared/locales/*.json"]
+      ignore_plural_suffixes: ["_one", "_few", "_many", "_other"]
 ```
 
 ---

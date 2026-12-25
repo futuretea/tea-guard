@@ -1,23 +1,26 @@
 use super::extends::load_config_chain;
 use super::lock::{
     check_disable_against_locked, expand_locked_docs_coverage, expand_locked_primitives,
+    expand_locked_sync,
 };
 use super::merge::{RawConfig, RawSizeConfig};
 use super::schema::class::resolve_class;
 use super::schema::governance::{resolve_baseline, resolve_governance};
 use super::schema::openapi::resolve_openapi;
 use super::schema::sql::resolve_sql;
+use super::schema::sync::resolve_sync;
 use super::schema::{
     is_known_preset, resolve_docs, resolve_structure, validate_baseline, validate_extends,
     validate_globs, validate_governance, validate_locked, BaselineConfig, ClassConfig,
     CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule, GovernanceConfig, GraphConfig,
     LanguagesConfig, LockedConfig, NoCyclesRule, OpenApiConfig, PatternConfig, PatternRule,
-    PrimitiveRule, RadarConfig, SizeConfig, SqlConfig, StructureConfig, DEFAULT_PRESETS,
-    OPT_IN_PRESETS,
+    PrimitiveRule, RadarConfig, SizeConfig, SqlConfig, StructureConfig, SyncConfig,
+    DEFAULT_PRESETS, OPT_IN_PRESETS,
 };
 use super::validate::{
     validate_co_change, validate_docs, validate_graph, validate_pattern_rules, validate_plugins,
     validate_primitives, validate_radar, validate_size, validate_sql, validate_structure,
+    validate_sync,
 };
 use crate::model::AppError;
 use std::collections::{BTreeSet, HashSet};
@@ -59,6 +62,7 @@ pub fn default_config() -> EffectiveConfig {
         structure: StructureConfig::default(),
         docs: DocsConfig::default(),
         co_change: Vec::new(),
+        sync: SyncConfig::default(),
         openapi: OpenApiConfig::default(),
         sql: SqlConfig::default(),
         class: ClassConfig::default(),
@@ -121,6 +125,8 @@ pub(super) fn resolve_raw_config(
     expand_locked_primitives(&mut locked, &primitives);
     let docs = resolve_docs(raw.docs.unwrap_or_default());
     expand_locked_docs_coverage(&mut locked, &docs.coverage);
+    let sync = resolve_sync(raw.sync.unwrap_or_default());
+    expand_locked_sync(&mut locked, &sync);
 
     let extends_defaults = raw.extends_defaults.unwrap_or(true);
     let disabled: BTreeSet<String> = raw.disable.into_iter().collect();
@@ -160,6 +166,7 @@ pub(super) fn resolve_raw_config(
         structure: resolve_structure(raw.structure.unwrap_or_default()),
         docs,
         co_change: raw.co_change,
+        sync,
         openapi,
         sql,
         class,
@@ -180,6 +187,7 @@ fn validate_effective_sections(cfg: &mut EffectiveConfig) -> Result<(), AppError
     validate_structure(&cfg.structure)?;
     validate_docs(&cfg.docs)?;
     validate_co_change(&cfg.co_change)?;
+    validate_sync(&cfg.sync)?;
     validate_radar(&cfg.radar)?;
     validate_baseline(&cfg.baseline)?;
     validate_governance(&cfg.governance)?;

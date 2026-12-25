@@ -134,23 +134,26 @@ fn is_rule_disabled(cfg: &EffectiveConfig, engine: EngineKind, rule_id: &str) ->
     if cfg.disabled.contains(rule_id) || cfg.disabled.contains(&engine.to_string()) {
         return true;
     }
+    const GROUP_PREFIXES: &[(EngineKind, &str, &str)] = &[
+        (EngineKind::Docs, "docs/coverage/", "docs/coverage"),
+        (EngineKind::Structure, "structure/frozen-path/", "structure/frozen-path"),
+        (EngineKind::Sync, "sync/mirror/", "sync/mirror"),
+        (EngineKind::Sync, "sync/key-parity/", "sync/key-parity"),
+    ];
+    if GROUP_PREFIXES
+        .iter()
+        .any(|&(eng, pfx, key)| eng == engine && rule_id.starts_with(pfx) && cfg.disabled.contains(key))
+    {
+        return true;
+    }
     if engine == EngineKind::Graph {
-        if let Some((stack, _layer)) = rule_id
-            .strip_prefix("graph/layer/")
-            .and_then(|rest| rest.split_once('/'))
-        {
+        if let Some((stack, _)) = rule_id.strip_prefix("graph/layer/").and_then(|r| r.split_once('/')) {
             return cfg.disabled.contains(&format!("graph/layer/{stack}"));
         }
     }
-    if engine == EngineKind::Docs && rule_id.starts_with("docs/coverage/") {
-        if cfg.disabled.contains("docs/coverage") {
-            return true;
-        }
-        if let Some((parent, _)) = rule_id.split_once("/target[") {
-            return cfg.disabled.contains(parent);
-        }
-    }
-    false
+    engine == EngineKind::Docs
+        && rule_id.starts_with("docs/coverage/")
+        && rule_id.split_once("/target[").is_some_and(|(parent, _)| cfg.disabled.contains(parent))
 }
 
 /// Emit `meta/empty-rule-match` diagnostics for configured rules whose `paths` globs

@@ -292,6 +292,8 @@ pub(crate) struct RawStructureConfig {
     #[serde(default)]
     pub(crate) forbid_paths: Vec<String>,
     #[serde(default)]
+    pub(crate) frozen_paths: Vec<super::FrozenPathRule>,
+    #[serde(default)]
     pub(crate) max_files_per_dir: Option<usize>,
     #[serde(default)]
     pub(crate) max_subdirs_per_dir: Option<usize>,
@@ -310,6 +312,7 @@ pub(crate) fn resolve_structure(raw: RawStructureConfig) -> StructureConfig {
         exclude: raw.exclude,
         forbid_dir_names: raw.forbid_dir_names,
         forbid_paths: raw.forbid_paths,
+        frozen_paths: raw.frozen_paths,
         max_files_per_dir: raw.max_files_per_dir,
         max_subdirs_per_dir: raw.max_subdirs_per_dir,
         max_depth: raw.max_depth,
@@ -336,6 +339,8 @@ pub struct StructureConfig {
     pub forbid_dir_names: Vec<String>,
     #[serde(default)]
     pub forbid_paths: Vec<String>,
+    #[serde(default)]
+    pub frozen_paths: Vec<super::FrozenPathRule>,
     #[serde(default)]
     pub max_files_per_dir: Option<usize>,
     #[serde(default)]
@@ -390,6 +395,8 @@ pub struct DocsCoverageTarget {
     pub paths: Vec<String>,
     #[serde(default)]
     pub pattern: Option<String>,
+    #[serde(default)]
+    pub extract: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -400,8 +407,14 @@ pub struct DocsCoverageRule {
     #[serde(default)]
     pub exclude: Vec<String>,
     pub extract: String,
+    #[serde(default)]
+    pub extract_template: Option<String>,
     #[serde(default = "default_true")]
     pub mask_comments: bool,
+    #[serde(default)]
+    pub diff_new_only: bool,
+    #[serde(default)]
+    pub forbid_dangling_targets: bool,
     pub require_in: Vec<DocsCoverageTarget>,
     #[serde(default)]
     pub allowlist: Vec<String>,

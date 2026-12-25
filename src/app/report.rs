@@ -3,7 +3,7 @@ use super::report_html;
 use super::scope::ScopeFilter;
 use crate::cli::{ReportArgs, ReportFormat};
 use crate::config::{self, EffectiveConfig};
-use crate::engine::{class, co_change, docs, graph, openapi, pattern, radar, size, sql, structure};
+use crate::engine::{class, co_change, docs, graph, openapi, pattern, radar, size, sql, structure, sync};
 use crate::fs::{self, classfiles, git};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
@@ -26,6 +26,7 @@ pub(super) fn collect_all_rule_matches(
     rule_matches.extend(structure::collect_rule_matches(&cfg.structure, file_paths));
     rule_matches.extend(docs::collect_rule_matches(&cfg.docs, file_paths));
     rule_matches.extend(co_change::collect_rule_matches(&cfg.co_change, file_paths));
+    rule_matches.extend(sync::collect_rule_matches(&cfg.sync, file_paths));
     rule_matches.extend(openapi::collect_rule_matches(&cfg.openapi, file_paths));
     rule_matches.extend(sql::collect_rule_matches(&cfg.sql, file_paths));
     rule_matches.extend(class::collect_rule_matches(&cfg.class, file_paths));
@@ -310,7 +311,13 @@ fn is_active_exempt_ignore(cfg: &EffectiveConfig, rule_id: &str, skip_plugins: b
             .iter()
             .any(|r| r.id == cid || r.id == rule_id);
     }
-    rule_id == "*" && ((skip_plugins && !cfg.plugins.is_empty()) || !cfg.co_change.is_empty())
+    if let Some(fid) = rule_id.strip_prefix("structure/frozen-path/") {
+        return cfg.structure.frozen_paths.iter().any(|r| r.name == fid);
+    }
+    rule_id == "*"
+        && ((skip_plugins && !cfg.plugins.is_empty())
+            || !cfg.co_change.is_empty()
+            || !cfg.structure.frozen_paths.is_empty())
 }
 
 fn collect_static_report_diagnostics(
@@ -369,7 +376,10 @@ fn collect_static_contract_diags(
     if let Ok(d) = docs::run_docs(repo_root, &cfg.docs, files) {
         raw_diags.extend(d);
     }
-    if let Ok(d) = docs::run_coverage(&cfg.docs, files, config_file) {
+    if let Ok(d) = docs::run_coverage(&cfg.docs, files, None, config_file) {
+        raw_diags.extend(d);
+    }
+    if let Ok(d) = sync::run_sync(&cfg.sync, files, None, config_file) {
         raw_diags.extend(d);
     }
     if let Ok(d) = openapi::run_openapi(&cfg.openapi, files) {

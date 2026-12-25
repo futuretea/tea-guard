@@ -2,7 +2,7 @@ use crate::model::AppError;
 use regex::Regex;
 use std::collections::HashMap;
 
-pub(super) fn match_first_when(regexes: &[Regex], path: &str) -> Option<HashMap<String, String>> {
+pub fn match_first_template(regexes: &[Regex], path: &str) -> Option<HashMap<String, String>> {
     for re in regexes {
         if let Some(caps) = re.captures(path) {
             let mut map = HashMap::new();
@@ -18,12 +18,10 @@ pub(super) fn match_first_when(regexes: &[Regex], path: &str) -> Option<HashMap<
     None
 }
 
-pub(super) fn compile_when_template(pat: &str, rule_id: &str) -> Result<Regex, AppError> {
+pub fn compile_path_template(pat: &str, context: &str) -> Result<Regex, AppError> {
     let body = compile_glob_fragment(pat, true);
     Regex::new(&format!("^{body}$")).map_err(|e| {
-        AppError::Config(format!(
-            "failed to compile template '{pat}' in co_change '{rule_id}': {e}"
-        ))
+        AppError::Config(format!("failed to compile template '{pat}' in {context}: {e}"))
     })
 }
 
@@ -194,10 +192,7 @@ fn parse_glob_char_class(rest: &str) -> Option<(String, usize)> {
     Some((format!("{prefix}{escaped}]"), i + 1))
 }
 
-pub(super) fn expand_require_template(
-    pat: &str,
-    captures: &HashMap<String, String>,
-) -> (String, String) {
+pub fn expand_path_template(pat: &str, captures: &HashMap<String, String>) -> (String, String) {
     let raw_display = replace_template_vars(pat, captures, false);
     let raw_glob = replace_template_vars(pat, captures, true);
     (clean_expanded_path(raw_display), clean_expanded_path(raw_glob))

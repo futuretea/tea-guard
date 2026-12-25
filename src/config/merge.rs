@@ -2,12 +2,13 @@ use super::schema::class::RawClassConfig;
 use super::schema::governance::{RawBaselineConfig, RawGovernanceConfig};
 use super::schema::openapi::RawOpenApiConfig;
 use super::schema::sql::RawSqlConfig;
+use super::schema::sync::RawSyncConfig;
 use super::schema::{
     AssetBudgetRule, CLangConfig, ClassArchRule, CoChangeRule, DocsCoverageRule, ExtendsEntry,
-    GoLangConfig, GraphConfig, LanguagesConfig, LockedConfig, PatternConfig, PluginConfig,
-    PrimitiveRule, PythonLangConfig, RadarConfig, RawDocsConfig, RawStructureConfig,
-    RawWorkspaceDepsConfig, SizeOverride, SourceRootsLangConfig, SwiftLangConfig,
-    TypeScriptLangConfig,
+    FrozenPathRule, GoLangConfig, GraphConfig, KeyParityRule, LanguagesConfig, LockedConfig,
+    MirrorRule, PatternConfig, PluginConfig, PrimitiveRule, PythonLangConfig, RadarConfig,
+    RawDocsConfig, RawStructureConfig, RawWorkspaceDepsConfig, SizeOverride, SourceRootsLangConfig,
+    SwiftLangConfig, TypeScriptLangConfig,
 };
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -61,6 +62,8 @@ pub(super) struct RawConfig {
     #[serde(default)]
     pub(super) co_change: Vec<CoChangeRule>,
     #[serde(default)]
+    pub(super) sync: Option<RawSyncConfig>,
+    #[serde(default)]
     pub(super) openapi: Option<RawOpenApiConfig>,
     #[serde(default)]
     pub(super) sql: Option<RawSqlConfig>,
@@ -92,6 +95,7 @@ pub(super) fn merge_raw_configs(parent: RawConfig, child: RawConfig) -> RawConfi
         structure: merge_structure(parent.structure, child.structure),
         docs: merge_docs(parent.docs, child.docs),
         co_change: merge_by_key(parent.co_change, child.co_change, |r: &CoChangeRule| r.id.clone()),
+        sync: merge_sync(parent.sync, child.sync),
         openapi: merge_openapi(parent.openapi, child.openapi),
         sql: merge_raw_sql(parent.sql, child.sql),
         class: merge_raw_class(parent.class, child.class),
@@ -275,11 +279,31 @@ fn merge_structure(
             exclude: union_strings(p.exclude, c.exclude),
             forbid_dir_names: union_strings(p.forbid_dir_names, c.forbid_dir_names),
             forbid_paths: union_strings(p.forbid_paths, c.forbid_paths),
+            frozen_paths: merge_by_key(p.frozen_paths, c.frozen_paths, |r: &FrozenPathRule| {
+                r.name.clone()
+            }),
             max_files_per_dir: c.max_files_per_dir.or(p.max_files_per_dir),
             max_subdirs_per_dir: c.max_subdirs_per_dir.or(p.max_subdirs_per_dir),
             max_depth: c.max_depth.or(p.max_depth),
             overrides: dedup_extend(p.overrides, c.overrides),
             workspace_deps: merge_workspace_deps(p.workspace_deps, c.workspace_deps),
+        }),
+    }
+}
+
+fn merge_sync(
+    parent: Option<RawSyncConfig>,
+    child: Option<RawSyncConfig>,
+) -> Option<RawSyncConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(RawSyncConfig {
+            mirrors: merge_by_key(p.mirrors, c.mirrors, |r: &MirrorRule| r.name.clone()),
+            key_parity: merge_by_key(p.key_parity, c.key_parity, |r: &KeyParityRule| {
+                r.name.clone()
+            }),
         }),
     }
 }

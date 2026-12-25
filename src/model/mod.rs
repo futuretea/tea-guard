@@ -132,6 +132,7 @@ pub enum EngineKind {
     Structure,
     Docs,
     CoChange,
+    Sync,
     #[serde(rename = "openapi")]
     OpenApi,
     Sql,
@@ -150,6 +151,7 @@ impl fmt::Display for EngineKind {
             EngineKind::Structure => write!(f, "structure"),
             EngineKind::Docs => write!(f, "docs"),
             EngineKind::CoChange => write!(f, "co-change"),
+            EngineKind::Sync => write!(f, "sync"),
             EngineKind::OpenApi => write!(f, "openapi"),
             EngineKind::Sql => write!(f, "sql"),
             EngineKind::Class => write!(f, "class"),

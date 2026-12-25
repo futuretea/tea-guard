@@ -1,6 +1,6 @@
 use crate::cli::{OutputFormat, TestArgs};
 use crate::config::{self, resolve_confined_rel_path, EffectiveConfig};
-use crate::engine::{class, co_change, docs, graph, openapi, pattern, size, sql, structure};
+use crate::engine::{class, co_change, docs, graph, openapi, pattern, size, sql, structure, sync};
 use crate::fs::{self, classfiles};
 use crate::lang::{self, ParsedFile, ResolverContext};
 use crate::model::{
@@ -437,8 +437,9 @@ fn run_static_check_on_tree(
         config_file,
     )?);
     raw_diags.extend(docs::run_docs(tree_root, &cfg.docs, &files)?);
-    raw_diags.extend(docs::run_coverage(&cfg.docs, &files, config_file)?);
+    raw_diags.extend(docs::run_coverage(&cfg.docs, &files, None, config_file)?);
     raw_diags.extend(co_change::run_co_change(&cfg.co_change, &files, None)?);
+    raw_diags.extend(sync::run_sync(&cfg.sync, &files, None, config_file)?);
     raw_diags.extend(openapi::run_openapi(&cfg.openapi, &files)?);
     raw_diags.extend(sql::run_sql(&cfg.sql, &files, None, config_file)?);
     raw_diags.extend(run_static_class_check(tree_root, cfg, &files, config_file)?);

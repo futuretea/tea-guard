@@ -38,6 +38,7 @@ graph:
             - "src/engine/size/**"
             - "src/engine/sql/**"
             - "src/engine/structure/**"
+            - "src/engine/sync/**"
           allow_same_layer: false
           can_import: ["model", "src/config/**", "lang"]
         - name: cli-output
@@ -60,6 +61,7 @@ graph:
         - "src/engine/size/**"
         - "src/engine/sql/**"
         - "src/engine/structure/**"
+        - "src/engine/sync/**"
       to:
         - "src/fs/**"
         - "src/cli/**"
@@ -85,6 +87,7 @@ docs:
     - "docs/local-path-link"
     - "docs/unrendered-bold"
     - "docs/coverage/**"
+    - "docs/coverage-dangling/**"
     - "docs/coverage-stale-allowlist/**"
 
 co_change:
@@ -123,6 +126,7 @@ pattern:
         - "src/engine/pattern/**"
         - "src/engine/radar/**"
         - "src/engine/structure/**"
+        - "src/engine/sync/**"
       regex: "(std::process::Command|Command::new)"
       message: "Core language parsers and built-in engines must not invoke external processes."
       why: "Preserves single-binary, zero-runtime offline execution."

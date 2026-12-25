@@ -1,6 +1,7 @@
-mod template;
-
-use crate::config::{co_change_pattern_to_glob, extract_co_change_placeholders, CoChangeRule};
+use crate::config::{
+    co_change_pattern_to_glob, compile_path_template, expand_path_template,
+    extract_co_change_placeholders, match_first_template, CoChangeRule,
+};
 use crate::model::{
     normalize_rel_path, sort_diagnostics, AppError, Diagnostic, DiffBaseline, EngineKind,
     FileSnapshot, RuleMatchCount,
@@ -8,7 +9,6 @@ use crate::model::{
 use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
-use template::{compile_when_template, expand_require_template, match_first_when};
 
 pub fn run_co_change(
     rules: &[CoChangeRule],
@@ -147,7 +147,7 @@ fn eval_parameterized_rule(
     let when_regexes: Vec<Regex> = rule
         .when
         .iter()
-        .map(|p| compile_when_template(p, &rule.id))
+        .map(|p| compile_path_template(p, &format!("co_change '{}'", rule.id)))
         .collect::<Result<_, _>>()?;
 
     for path in touched {
@@ -156,13 +156,13 @@ fn eval_parameterized_rule(
         {
             continue;
         }
-        let Some(captures) = match_first_when(&when_regexes, path) else {
+        let Some(captures) = match_first_template(&when_regexes, path) else {
             continue;
         };
         let expanded: Vec<(String, String)> = rule
             .require
             .iter()
-            .map(|req| expand_require_template(req, &captures))
+            .map(|req| expand_path_template(req, &captures))
             .collect();
         let req_matchers: Vec<(&str, GlobMatcher)> = expanded
             .iter()
