@@ -586,7 +586,8 @@ fn parse_git_log_commits(stdout: &str, prefix: &str) -> Vec<CommitEntry> {
                 }
             }
         }
-        commits.push(CommitEntry { hash, subject, is_fix, files });
+        let raw_file_count = files.len();
+        commits.push(CommitEntry { hash, subject, is_fix, files, raw_file_count });
     }
     commits
 }

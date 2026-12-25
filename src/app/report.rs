@@ -80,7 +80,8 @@ pub(super) fn cmd_report(
     input.stale_ignores = collect_stale_ignores(&cfg, &raw_static_diags, &input.ignores, true);
 
     // Report mode is strictly read-only: never invokes engine::plugin and always exits 0 when config is valid
-    let report = radar::run_radar(&cfg.radar, &cfg.graph, &input);
+    let report =
+        radar::run_radar_with_contracts(&cfg.radar, &cfg.graph, &cfg.co_change, &cfg.sync, &input);
     let rendered = if args.format == ReportFormat::Html {
         let (active_diags, _) =
             super::filter_disabled_and_suppressed(&cfg, raw_static_diags, &input.ignores, None);
@@ -143,14 +144,8 @@ fn build_radar_input(
     let rust_mod_targets = lang::rust::collect_declared_mod_files(files, parsed_files);
     let mut stale_overrides = size::collect_stale_overrides(&cfg.size, files, parsed_map);
     stale_overrides.extend(structure::collect_stale_overrides(&cfg.structure, files));
-    let excluder = fs::PathExcluder::new(&cfg.exclude)?;
-    let mut git_history =
-        git::load_git_history(repo_root, cfg.radar.window_days, cfg.radar.max_commits);
-    for commit in &mut git_history.commits {
-        commit.files.retain(|(path, _, _)| {
-            !excluder.is_excluded(path) && (!args.exclude_tests || !is_test_path(path))
-        });
-    }
+    let git_history =
+        load_filtered_git_history(repo_root, cfg, args.exclude_tests, &mut extra_warnings)?;
     Ok(RadarInput {
         file_lines,
         rule_matches,
@@ -172,6 +167,40 @@ fn build_radar_input(
         baseline_summary,
         extra_warnings,
     })
+}
+
+fn load_filtered_git_history(
+    repo_root: &Path,
+    cfg: &EffectiveConfig,
+    exclude_tests: bool,
+    extra_warnings: &mut Vec<String>,
+) -> Result<crate::model::GitHistory, AppError> {
+    let excluder = fs::PathExcluder::new(&cfg.exclude)?;
+    let fetch_limit = if cfg.radar.ignore_commit_patterns.is_empty() {
+        cfg.radar.max_commits
+    } else {
+        cfg.radar.max_commits.saturating_mul(10).max(2000)
+    };
+    let mut git_history = git::load_git_history(repo_root, cfg.radar.window_days, fetch_limit);
+    let raw_fetched = git_history.commits.len();
+    git_history.commits = radar::filter_commits(&cfg.radar, &git_history.commits);
+    if !cfg.radar.ignore_commit_patterns.is_empty()
+        && raw_fetched >= fetch_limit
+        && git_history.commits.len() < cfg.radar.max_commits
+    {
+        extra_warnings.push(format!(
+            "radar.ignore_commit_patterns hit fetch cap ({fetch_limit} commits in {}d): kept {}/{} commits.",
+            cfg.radar.window_days,
+            git_history.commits.len(),
+            cfg.radar.max_commits
+        ));
+    }
+    for commit in &mut git_history.commits {
+        commit.files.retain(|(path, _, _)| {
+            !excluder.is_excluded(path) && (!exclude_tests || !is_test_path(path))
+        });
+    }
+    Ok(git_history)
 }
 
 fn build_scope_masks(

@@ -160,6 +160,8 @@ pub(crate) fn extract_functions(root: Node<'_>, src: &str) -> Vec<FunctionMetric
                 name,
                 start_line,
                 end_line,
+                start_byte: node.start_byte(),
+                end_byte: node.end_byte(),
                 line_count: end_line.saturating_sub(start_line) + 1,
                 cyclomatic: count_cyclomatic(node, src, is_ts_branch),
             });

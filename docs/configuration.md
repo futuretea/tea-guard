@@ -428,7 +428,13 @@ Diff-aware four-state ratchet with optional dual warning/error thresholds (`0 < 
 - **Built-in `presets`**:
   - Enabled by default (`extends_defaults: true`): `no-bare-to-throw`, `no-empty-catch`, `no-only-tests`.
   - Opt-in: `no-bare-todo` (tracks bare `TODO`/`FIXME` comments without issue/ticket links across all built-in Tree-sitter languages).
-- **Custom `rules[]`**: `{ id, paths, exclude, regex, mask_comments_and_strings, multiline, query, language, severity, message, why, hint }`. Specify either `regex` or Tree-sitter `query` + `language`.
+- **Custom `rules[]`**: `{ id, paths, exclude, regex, all_of, unless_matching, within, mask_comments_and_strings, multiline, query, language, severity, message, why, hint }`.
+  - Specify either regex matcher(s) (`regex` and/or `all_of`) or Tree-sitter `query` + `language`.
+  - **Scoped regex combinators**:
+    - `within`: `file` (default) or `function` (evaluates each parsed Tree-sitter function body independently, isolating nested functions/closures from outer wrappers; applies to built-in Tree-sitter languages).
+    - `all_of`: list of regexes that must all match within the chosen scope (`regex`, if also set, acts as the first required pattern and line anchor). Scoped rules always match multi-line slices with `(?m)` line anchors (`^`/`$`).
+    - `unless_matching`: optional negative regex; if it matches anywhere in the same scope, the match is suppressed. In `--diff` mode, removing or breaking an `unless_matching` guard triggers a diagnostic even if the `all_of` lines were untouched.
+    - Works with `mask_comments_and_strings: true` so comments/strings never satisfy `all_of` or `unless_matching`. Cannot be combined with `query` (`within: function`, `all_of`, `unless_matching`, `mask_comments_and_strings`, and `multiline` are rejected on `query` rules).
 
 ```yaml
 pattern:
@@ -439,6 +445,15 @@ pattern:
       regex: "\\bconsole\\.log\\("
       mask_comments_and_strings: true
       message: "Use the structured logger instead of console.log."
+    - id: native-button-hover-guard
+      paths: ["desktop/internal/app/**/*.go"]
+      within: function
+      all_of:
+        - "\\bNewButton\\("
+        - "SetBezelStyle\\("
+      unless_matching: "SetShowsBorderOnlyWhileMouseInside\\("
+      mask_comments_and_strings: true
+      message: "Bezelled buttons must set hover border mode."
 ```
 
 ### `radar`
@@ -448,18 +463,22 @@ Tuning options for read-only `tea-guard report`.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `window_days` | `14` | Git history window in days. |
-| `max_commits` | `200` | Maximum recent commits inspected. |
-| `dir_depth` | `2` | Directory aggregation depth for fix-streak and topology metrics. |
+| `max_commits` | `200` | Maximum recent commits inspected (after applying `ignore_commit_patterns`). |
+| `ignore_commit_patterns` | `[]` | Regexes matching noisy commit subjects (e.g. `^v?\d+\.\d+\.\d+$` release bumps) excluded before history metrics and `max_commits` truncation (fetches up to `max(max_commits * 10, 2000)` commits within `window_days` and emits a radar warning if the safety cap is hit). |
+| `dir_depth` | `2` | Directory aggregation depth for fix-streak, revert hotspot, and topology metrics. |
 | `fix_streak_threshold` | `3` | Consecutive `fix` commits in a directory required to emit `ALERT radar/fix-streak`. |
 | `top_hotspots` | `10` | Max file churn hotspots shown. |
 | `orphan_exclude` | `[]` | Extra globs excluded from zero-in-degree `ORPHAN` detection. |
 | `top_orphans` | `20` | Max orphan modules shown. |
 | `cross_domain_fix_threshold` | `3` | Minimum sibling domains touched in one fix commit to flag `CROSS_DOMAIN_FIX`. |
 | `top_cross_domain_fixes` | `10` | Max cross-domain fix clusters shown. |
+| `co_change_min_commits` | `3` | Minimum co-commits (`>= 2`) required to surface an unconfigured `HIDDEN_CO_CHANGE` pair (excluding pairs already covered by `co_change`, `sync.mirrors`, or `sync.key_parity`). |
+| `co_change_min_confidence_pct` | `70` | Minimum confidence percentage (`1..=100`, `co_commits / min(commits_a, commits_b)`) for `HIDDEN_CO_CHANGE`. |
+| `top_hidden_co_changes` | `10` | Max `HIDDEN_CO_CHANGE` pairs shown (`0` disables hidden co-change mining). |
 | `bypass_min_wrapper_callers` | `3` | Minimum internal callers for a layer wrapper before flagging external `BYPASS` candidates. |
 | `bypass_ignore` | `[]` | External packages excluded from `BYPASS` detection. |
 | `top_bypasses` | `10` | Max bypass candidates shown. |
-| `top_dirs` | `10` | Max directory fan-in/fan-out entries shown. |
+| `top_dirs` | `10` | Max directory fan-in/fan-out and `REVERT_HOTSPOT` entries shown. |
 | `top_todos` | `10` | Max directory TODO/FIXME/HACK/XXX entries shown. |
 
 ---

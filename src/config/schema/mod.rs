@@ -1,6 +1,7 @@
 pub mod class;
 pub mod governance;
 pub mod openapi;
+pub mod pattern;
 mod rules;
 pub mod sql;
 pub mod sync;
@@ -15,6 +16,7 @@ pub use governance::{
     ExtendsEntry, GovernanceConfig, LockedConfig,
 };
 pub use openapi::{OpenApiConfig, OpenApiGroupConfig};
+pub use pattern::{PatternConfig, PatternRule, PatternScope};
 pub use rules::*;
 pub use sql::{
     parse_sql_version_segments, SqlConfig, SqlDialectKind, SqlMultiTenantConfig, SqlPresetKind,
@@ -227,6 +229,14 @@ pub struct RadarConfig {
     pub top_dirs: usize,
     #[serde(default = "default_top_todos")]
     pub top_todos: usize,
+    #[serde(default)]
+    pub ignore_commit_patterns: Vec<String>,
+    #[serde(default = "default_co_change_min_commits")]
+    pub co_change_min_commits: usize,
+    #[serde(default = "default_co_change_min_confidence_pct")]
+    pub co_change_min_confidence_pct: usize,
+    #[serde(default = "default_top_hidden_co_changes")]
+    pub top_hidden_co_changes: usize,
 }
 
 impl Default for RadarConfig {
@@ -246,6 +256,10 @@ impl Default for RadarConfig {
             top_bypasses: 10,
             top_dirs: 10,
             top_todos: 10,
+            ignore_commit_patterns: Vec::new(),
+            co_change_min_commits: 3,
+            co_change_min_confidence_pct: 70,
+            top_hidden_co_changes: 10,
         }
     }
 }
@@ -321,5 +335,14 @@ fn default_top_dirs() -> usize {
     10
 }
 fn default_top_todos() -> usize {
+    10
+}
+fn default_co_change_min_commits() -> usize {
+    3
+}
+fn default_co_change_min_confidence_pct() -> usize {
+    70
+}
+fn default_top_hidden_co_changes() -> usize {
     10
 }

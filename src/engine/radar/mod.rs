@@ -1,17 +1,30 @@
+mod history;
 mod primitives;
 mod stdlib;
 mod todos;
 mod topology;
 
-use crate::config::{GraphConfig, RadarConfig};
+pub use history::filter_commits;
+
+use crate::config::{CoChangeRule, GraphConfig, RadarConfig, SyncConfig};
 use crate::model::{
-    is_test_path, normalize_rel_path, CommitEntry, FileGrowthEntry, FixStreakAlert, HotspotEntry,
-    ImportTarget, Language, OrphanEntry, RadarInput, RadarReport, ZombieRule,
+    is_test_path, normalize_rel_path, CommitEntry, ImportTarget, OrphanEntry, RadarInput,
+    RadarReport, ZombieRule,
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub fn run_radar(cfg: &RadarConfig, graph: &GraphConfig, input: &RadarInput) -> RadarReport {
+    run_radar_with_contracts(cfg, graph, &[], &SyncConfig::default(), input)
+}
+
+pub fn run_radar_with_contracts(
+    cfg: &RadarConfig,
+    graph: &GraphConfig,
+    co_changes: &[CoChangeRule],
+    sync: &SyncConfig,
+    input: &RadarInput,
+) -> RadarReport {
     let git_available = input.git_history.is_git_repo && input.git_history.has_commits;
     let mut warnings = input.extra_warnings.clone();
     if !input.git_history.is_git_repo {
@@ -20,11 +33,17 @@ pub fn run_radar(cfg: &RadarConfig, graph: &GraphConfig, input: &RadarInput) -> 
         warnings.push("Git repository has no commits yet; skipping Git history metrics.".into());
     }
 
+    let commits = if git_available {
+        history::filter_commits(cfg, &input.git_history.commits)
+    } else {
+        Vec::new()
+    };
+
     let (hotspots, fix_streak_alerts, large_file_growth) = if git_available {
         (
-            compute_hotspots(cfg, input),
-            compute_fix_streaks(cfg, input),
-            compute_file_growth(cfg, input),
+            history::compute_hotspots(cfg, &commits, input),
+            history::compute_fix_streaks(cfg, &commits, input),
+            history::compute_file_growth(cfg, &commits, input),
         )
     } else {
         (Vec::new(), Vec::new(), Vec::new())
@@ -32,9 +51,19 @@ pub fn run_radar(cfg: &RadarConfig, graph: &GraphConfig, input: &RadarInput) -> 
     let hygiene = collect_scoped_hygiene(input);
     let (orphan_count, orphan_files) = compute_orphans(cfg, input);
     let (cross_domain_fix_count, cross_domain_fixes) = if git_available {
-        primitives::compute_cross_domain_fixes(cfg, graph, &input.git_history.commits)
+        primitives::compute_cross_domain_fixes(cfg, graph, &commits)
     } else {
         (0, Vec::new())
+    };
+    let hidden_co_changes = if git_available {
+        history::compute_hidden_co_changes(cfg, &commits, input, co_changes, sync)
+    } else {
+        Vec::new()
+    };
+    let revert_hotspots = if git_available {
+        history::compute_revert_hotspots(cfg, &commits, input)
+    } else {
+        Vec::new()
     };
 
     RadarReport {
@@ -57,6 +86,8 @@ pub fn run_radar(cfg: &RadarConfig, graph: &GraphConfig, input: &RadarInput) -> 
         cross_domain_fix_count,
         cross_domain_fixes,
         primitive_bypasses: primitives::compute_primitive_bypasses(cfg, graph, input),
+        hidden_co_changes,
+        revert_hotspots,
         structure_summary: topology::compute_structure_summary(cfg, input),
         dependency_summary: topology::compute_dependency_summary(cfg, input),
         todo_summary: todos::compute_todo_summary(cfg, input),
@@ -455,7 +486,7 @@ fn c_cpp_source_stem(norm: &str) -> Option<String> {
         .then(|| stem.to_string())
 }
 
-fn dir_prefix(rel_path: &str, dir_depth: usize) -> String {
+pub(super) fn dir_prefix(rel_path: &str, dir_depth: usize) -> String {
     let normalized = normalize_rel_path(rel_path);
     let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
     if segments.len() <= 1 || dir_depth == 0 {
@@ -465,7 +496,7 @@ fn dir_prefix(rel_path: &str, dir_depth: usize) -> String {
     parent[..dir_depth.min(parent.len())].join("/")
 }
 
-fn format_commit_ref(commit: &CommitEntry) -> String {
+pub(super) fn format_commit_ref(commit: &CommitEntry) -> String {
     let short_hash: String = commit.hash.chars().take(7).collect();
     match (short_hash.is_empty(), commit.subject.is_empty()) {
         (true, _) => commit.subject.clone(),
@@ -473,113 +504,6 @@ fn format_commit_ref(commit: &CommitEntry) -> String {
         (false, false) => format!("{short_hash} {}", commit.subject),
     }
 }
-
-fn compute_hotspots(cfg: &RadarConfig, input: &RadarInput) -> Vec<HotspotEntry> {
-    let filter_to_source = input
-        .source_files
-        .iter()
-        .any(|sf| input.file_in_scope(&normalize_rel_path(&sf.file)))
-        || input
-            .file_lines
-            .keys()
-            .any(|p| {
-                let norm = normalize_rel_path(p);
-                input.file_in_scope(&norm) && Language::from_path(&norm).is_some()
-            });
-    let mut touch_counts: BTreeMap<String, usize> = BTreeMap::new();
-    for commit in &input.git_history.commits {
-        let touched: BTreeSet<String> = commit
-            .files
-            .iter()
-            .map(|(p, _, _)| normalize_rel_path(p))
-            .filter(|p| {
-                input.file_in_scope(p) && (!filter_to_source || Language::from_path(p).is_some())
-            })
-            .collect();
-        for file in touched {
-            *touch_counts.entry(file).or_insert(0) += 1;
-        }
-    }
-    let mut hotspots: Vec<HotspotEntry> = touch_counts
-        .into_iter()
-        .map(|(file, touches)| {
-            let loc = input.file_lines.get(&file).copied().unwrap_or(0);
-            HotspotEntry { file, touches, loc, score: touches.saturating_mul(loc) }
-        })
-        .collect();
-    hotspots.sort_by(|a, b| {
-        (b.score, b.touches, b.loc, &a.file).cmp(&(a.score, a.touches, a.loc, &b.file))
-    });
-    hotspots.truncate(cfg.top_hotspots);
-    hotspots
-}
-
-fn compute_fix_streaks(cfg: &RadarConfig, input: &RadarInput) -> Vec<FixStreakAlert> {
-    let mut streaks: BTreeMap<String, (bool, Vec<String>)> = BTreeMap::new();
-    for commit in &input.git_history.commits {
-        let dirs: BTreeSet<String> = commit
-            .files
-            .iter()
-            .map(|(p, _, _)| normalize_rel_path(p))
-            .filter(|p| input.file_in_scope(p))
-            .map(|p| dir_prefix(&p, cfg.dir_depth))
-            .collect();
-        for dir in dirs {
-            let (broken, recent) = streaks.entry(dir).or_insert_with(|| (false, Vec::new()));
-            if !*broken {
-                if commit.is_fix {
-                    recent.push(format_commit_ref(commit));
-                } else {
-                    *broken = true;
-                }
-            }
-        }
-    }
-
-    let mut alerts: Vec<FixStreakAlert> = streaks
-        .into_iter()
-        .filter_map(|(directory, (_, recent_commits))| {
-            let consecutive_fixes = recent_commits.len();
-            (consecutive_fixes > 0 && consecutive_fixes >= cfg.fix_streak_threshold).then_some(
-                FixStreakAlert { directory, consecutive_fixes, recent_commits },
-            )
-        })
-        .collect();
-    alerts.sort_by(|a, b| {
-        b.consecutive_fixes.cmp(&a.consecutive_fixes).then_with(|| a.directory.cmp(&b.directory))
-    });
-    alerts
-}
-
-fn compute_file_growth(cfg: &RadarConfig, input: &RadarInput) -> Vec<FileGrowthEntry> {
-    let mut net_changes: BTreeMap<String, i64> = BTreeMap::new();
-    for commit in &input.git_history.commits {
-        for (path, added, deleted) in &commit.files {
-            let norm = normalize_rel_path(path);
-            if !input.file_in_scope(&norm) {
-                continue;
-            }
-            let delta = (*added as i64).saturating_sub(*deleted as i64);
-            let entry = net_changes.entry(norm).or_insert(0);
-            *entry = entry.saturating_add(delta);
-        }
-    }
-
-    let mut growth: Vec<FileGrowthEntry> = net_changes
-        .into_iter()
-        .filter(|(_, net)| *net > 0)
-        .map(|(file, net_lines_added)| {
-            let current_loc = input.file_lines.get(&file).copied().unwrap_or(0);
-            FileGrowthEntry { file, net_lines_added, current_loc }
-        })
-        .collect();
-    growth.sort_by(|a, b| {
-        b.net_lines_added.cmp(&a.net_lines_added).then_with(|| a.file.cmp(&b.file))
-    });
-    growth.truncate(cfg.top_hotspots);
-    growth
-}
-
 
 #[cfg(test)]
 mod tests;

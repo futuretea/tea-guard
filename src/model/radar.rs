@@ -138,6 +138,23 @@ pub struct TodoSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiddenCoChangeEntry {
+    pub file_a: String,
+    pub file_b: String,
+    pub co_commits: usize,
+    pub commits_a: usize,
+    pub commits_b: usize,
+    pub confidence_pct: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevertHotspotEntry {
+    pub directory: String,
+    pub revert_count: usize,
+    pub recent_reverts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaselineSummary {
     pub path: String,
     pub total: usize,
@@ -192,6 +209,10 @@ pub struct RadarReport {
     pub cross_domain_fixes: Vec<CrossDomainFixEntry>,
     #[serde(default)]
     pub primitive_bypasses: Vec<PrimitiveBypassEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_co_changes: Vec<HiddenCoChangeEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revert_hotspots: Vec<RevertHotspotEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structure_summary: Option<StructureSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

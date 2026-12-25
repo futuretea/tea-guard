@@ -399,6 +399,30 @@ pub(crate) fn validate_radar(radar: &RadarConfig) -> Result<(), AppError> {
             radar.bypass_min_wrapper_callers
         )));
     }
+    if radar.co_change_min_commits < 2 {
+        return Err(AppError::Config(format!(
+            "`radar.co_change_min_commits` must be >= 2, got {}",
+            radar.co_change_min_commits
+        )));
+    }
+    if radar.co_change_min_confidence_pct == 0 || radar.co_change_min_confidence_pct > 100 {
+        return Err(AppError::Config(format!(
+            "`radar.co_change_min_confidence_pct` must be in 1..=100, got {}",
+            radar.co_change_min_confidence_pct
+        )));
+    }
+    for (i, pat) in radar.ignore_commit_patterns.iter().enumerate() {
+        if pat.is_empty() {
+            return Err(AppError::Config(format!(
+                "`radar.ignore_commit_patterns[{i}]` must not be empty"
+            )));
+        }
+        Regex::new(pat).map_err(|err| {
+            AppError::Config(format!(
+                "invalid regex in `radar.ignore_commit_patterns[{i}]`: {err}"
+            ))
+        })?;
+    }
     Ok(())
 }
 

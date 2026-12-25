@@ -1,12 +1,13 @@
 mod ignore;
 mod mask;
 mod presets;
+mod scoped;
 #[cfg(test)]
 mod tests;
 
 pub use ignore::collect_ignores;
 
-use crate::config::{PatternConfig, PatternRule};
+use crate::config::{PatternConfig, PatternRule, PatternScope};
 use crate::lang::ParsedFile;
 use crate::model::{
     assign_fingerprints_with_diff_priority, normalize_rel_path, normalize_snippet_anchor, AppError,
@@ -26,6 +27,7 @@ pub struct PatternOutput {
 
 enum CompiledMatcher {
     Regex(Regex),
+    Scoped(scoped::ScopedRegexMatcher),
     Query(Vec<(Language, Query)>),
 }
 
@@ -68,18 +70,12 @@ pub fn run_pattern(
             }
             match &cr.matcher {
                 CompiledMatcher::Regex(re) => {
-                    let target_text = if cr.rule.mask_comments_and_strings {
-                        if let Some(pf) = parsed {
-                            masked_cache
-                                .get_or_insert_with(|| mask::mask_comments_and_strings(&file.content, pf))
-                                .as_str()
-                        } else {
-                            file.content.as_str()
-                        }
-                    } else {
-                        file.content.as_str()
-                    };
+                    let target_text = masked_or_raw(cr.rule.mask_comments_and_strings, file, parsed, &mut masked_cache);
                     run_regex(cr, re, target_text, file, baseline, &mut file_entries);
+                }
+                CompiledMatcher::Scoped(sm) => {
+                    let target_text = masked_or_raw(cr.rule.mask_comments_and_strings, file, parsed, &mut masked_cache);
+                    scoped::run_scoped_regex(cr, sm, target_text, file, parsed, baseline, &mut file_entries);
                 }
                 CompiledMatcher::Query(qs) => {
                     if let Some(pf) = parsed {
@@ -114,7 +110,12 @@ pub fn collect_rule_matches(cfg: &PatternConfig, file_paths: &[String]) -> Vec<R
                 .map(|g| {
                     let m = g.compile_matcher();
                     norm.iter()
-                        .filter(|p| m.is_match(p.as_str()) && !exclude.is_match(p.as_str()))
+                        .filter(|p| {
+                            m.is_match(p.as_str())
+                                && !exclude.is_match(p.as_str())
+                                && (rule.within != PatternScope::Function
+                                    || Language::from_path(p.as_str()).is_some())
+                        })
                         .count()
                 })
                 .unwrap_or(0);
@@ -153,22 +154,55 @@ fn build_glob_set(patterns: &[String], rule_id: &str, field: &str) -> Result<Glo
         .map_err(|e| AppError::Config(format!("failed to compile globs in rule '{rule_id}'.{field}: {e}")))
 }
 
+fn masked_or_raw<'a>(
+    should_mask: bool,
+    file: &'a FileSnapshot,
+    parsed: Option<&ParsedFile>,
+    cache: &'a mut Option<String>,
+) -> &'a str {
+    if should_mask {
+        if let Some(pf) = parsed {
+            return cache
+                .get_or_insert_with(|| mask::mask_comments_and_strings(&file.content, pf))
+                .as_str();
+        }
+    }
+    file.content.as_str()
+}
+
 fn compile_rule(rule: &PatternRule) -> Result<CompiledRule<'_>, AppError> {
     let paths = build_glob_set(&rule.paths, &rule.id, "paths")?;
     let exclude = build_glob_set(&rule.exclude, &rule.id, "exclude")?;
-    let matcher = match (&rule.regex, &rule.query) {
-        (Some(pat), None) => RegexBuilder::new(pat)
+    let is_scoped = rule.within != PatternScope::File
+        || !rule.all_of.is_empty()
+        || rule.unless_matching.is_some();
+    let matcher = if let Some(ref q) = rule.query {
+        if rule.regex.is_some()
+            || !rule.all_of.is_empty()
+            || rule.within != PatternScope::File
+            || rule.unless_matching.is_some()
+            || rule.mask_comments_and_strings
+            || rule.multiline
+        {
+            return Err(AppError::Config(format!(
+                "rule '{}' cannot combine `query` with regex matcher options (`regex`, `all_of`, `within`, `unless_matching`, `mask_comments_and_strings`, `multiline`)",
+                rule.id
+            )));
+        }
+        compile_query_matcher(rule, q)?
+    } else if is_scoped {
+        CompiledMatcher::Scoped(scoped::compile_scoped_matcher(rule)?)
+    } else if let Some(ref pat) = rule.regex {
+        RegexBuilder::new(pat)
             .multi_line(rule.multiline)
             .build()
             .map(CompiledMatcher::Regex)
-            .map_err(|e| AppError::Config(format!("invalid regex in rule '{}': {e}", rule.id)))?,
-        (None, Some(q)) => compile_query_matcher(rule, q)?,
-        _ => {
-            return Err(AppError::Config(format!(
-                "rule '{}' must specify exactly one of `regex` or `query`",
-                rule.id
-            )))
-        }
+            .map_err(|e| AppError::Config(format!("invalid regex in rule '{}': {e}", rule.id)))?
+    } else {
+        return Err(AppError::Config(format!(
+            "rule '{}' must specify `regex`, `all_of`, or `query`",
+            rule.id
+        )));
     };
     Ok(CompiledRule {
         rule,
@@ -282,7 +316,7 @@ fn run_regex(
     }
 }
 
-fn compute_line_starts(text: &str) -> Vec<usize> {
+pub(super) fn compute_line_starts(text: &str) -> Vec<usize> {
     let mut starts = vec![0usize];
     for (idx, b) in text.bytes().enumerate() {
         if b == b'\n' {
@@ -292,7 +326,7 @@ fn compute_line_starts(text: &str) -> Vec<usize> {
     starts
 }
 
-fn byte_offset_to_line(line_starts: &[usize], offset: usize) -> usize {
+pub(super) fn byte_offset_to_line(line_starts: &[usize], offset: usize) -> usize {
     match line_starts.binary_search(&offset) {
         Ok(idx) => idx + 1,
         Err(idx) => idx.max(1),
@@ -336,7 +370,12 @@ fn run_query(
     }
 }
 
-fn rule_diag(cr: &CompiledRule<'_>, rel_path: &str, line: usize, snippet: &str) -> Diagnostic {
+fn rule_diag(
+    cr: &CompiledRule<'_>,
+    rel_path: &str,
+    line: usize,
+    snippet: &str,
+) -> Diagnostic {
     let mut d = Diagnostic::new(
         &cr.rule_id,
         EngineKind::Pattern,

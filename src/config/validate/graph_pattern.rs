@@ -1,5 +1,6 @@
 use crate::config::schema::{
-    validate_glob, validate_globs, GraphConfig, LayerStack, PatternRule, PrimitiveRule,
+    validate_glob, validate_globs, GraphConfig, LayerStack, PatternRule, PatternScope,
+    PrimitiveRule,
 };
 use crate::model::AppError;
 use regex::Regex;
@@ -155,33 +156,25 @@ pub(crate) fn validate_pattern_rules(rules: &mut [PatternRule]) -> Result<(), Ap
 }
 
 fn validate_pattern_matcher(i: usize, rule: &mut PatternRule) -> Result<(), AppError> {
-    match (&rule.regex, &rule.query) {
-        (Some(_), Some(_)) => Err(AppError::Config(format!(
-            "`pattern.rules[{i}]` (id '{}') cannot specify both `regex` and `query`",
+    let has_regex_group = rule.regex.is_some() || !rule.all_of.is_empty();
+    match (has_regex_group, &rule.query) {
+        (true, Some(_)) => Err(AppError::Config(format!(
+            "`pattern.rules[{i}]` (id '{}') cannot combine `regex`/`all_of` with `query`",
             rule.id
         ))),
-        (None, None) => Err(AppError::Config(format!(
-            "`pattern.rules[{i}]` (id '{}') must specify either `regex` or `query`",
+        (false, None) => Err(AppError::Config(format!(
+            "`pattern.rules[{i}]` (id '{}') must specify `regex`, `all_of`, or `query`",
             rule.id
         ))),
-        (Some(re), None) => {
-            if re.is_empty() {
+        (true, None) => validate_regex_combinators(i, rule),
+        (false, Some(q)) => {
+            if rule.mask_comments_and_strings
+                || rule.multiline
+                || rule.within != PatternScope::File
+                || rule.unless_matching.is_some()
+            {
                 return Err(AppError::Config(format!(
-                    "`pattern.rules[{i}].regex` (id '{}') must not be empty",
-                    rule.id
-                )));
-            }
-            Regex::new(re).map(|_| ()).map_err(|err| {
-                AppError::Config(format!(
-                    "invalid regex in `pattern.rules[{i}]` (id '{}'): {err}",
-                    rule.id
-                ))
-            })
-        }
-        (None, Some(q)) => {
-            if rule.mask_comments_and_strings || rule.multiline {
-                return Err(AppError::Config(format!(
-                    "`pattern.rules[{i}]` (id '{}'): `mask_comments_and_strings` and `multiline` are only valid with `regex` rules",
+                    "`pattern.rules[{i}]` (id '{}'): `mask_comments_and_strings`, `multiline`, `within`, and `unless_matching` are only valid with regex rules",
                     rule.id
                 )));
             }
@@ -194,6 +187,30 @@ fn validate_pattern_matcher(i: usize, rule: &mut PatternRule) -> Result<(), AppE
             )
         }
     }
+}
+
+fn validate_regex_combinators(i: usize, rule: &PatternRule) -> Result<(), AppError> {
+    if let Some(ref re) = rule.regex {
+        validate_non_empty_regex(&format!("pattern.rules[{i}].regex"), &rule.id, re)?;
+    }
+    for (j, pat) in rule.all_of.iter().enumerate() {
+        validate_non_empty_regex(&format!("pattern.rules[{i}].all_of[{j}]"), &rule.id, pat)?;
+    }
+    if let Some(ref pat) = rule.unless_matching {
+        validate_non_empty_regex(&format!("pattern.rules[{i}].unless_matching"), &rule.id, pat)?;
+    }
+    Ok(())
+}
+
+fn validate_non_empty_regex(field: &str, id: &str, pat: &str) -> Result<(), AppError> {
+    if pat.is_empty() {
+        return Err(AppError::Config(format!(
+            "`{field}` (id '{id}') must not be empty"
+        )));
+    }
+    Regex::new(pat).map(|_| ()).map_err(|err| {
+        AppError::Config(format!("invalid regex in `{field}` (id '{id}'): {err}"))
+    })
 }
 
 fn validate_query_rule(

@@ -37,24 +37,28 @@ fn detects_fix_streak_hotspots_zombie_rules_ignores_and_unresolved() {
                     subject: "fix(db): retry deadlock".into(),
                     is_fix: true,
                     files: vec![("src/db/repo.ts".into(), 20, 5)],
+                    raw_file_count: 1,
                 },
                 CommitEntry {
                     hash: "c2".into(),
                     subject: "fix(db): null check".into(),
                     is_fix: true,
                     files: vec![("src/db/repo.ts".into(), 15, 2)],
+                    raw_file_count: 1,
                 },
                 CommitEntry {
                     hash: "c1".into(),
                     subject: "fix: connection leak".into(),
                     is_fix: true,
                     files: vec![("src/db/repo.ts".into(), 10, 1)],
+                    raw_file_count: 1,
                 },
                 CommitEntry {
                     hash: "c0".into(),
                     subject: "feat: button".into(),
                     is_fix: false,
                     files: vec![("src/ui/btn.ts".into(), 50, 0)],
+                    raw_file_count: 1,
                 },
             ],
         },
@@ -103,11 +107,13 @@ fn degrades_gracefully_when_git_unavailable() {
 }
 
 fn mk_commit(hash: &str, subject: &str, is_fix: bool, files: Vec<(&str, usize, usize)>) -> CommitEntry {
+    let raw_file_count = files.len();
     CommitEntry {
         hash: hash.into(),
         subject: subject.into(),
         is_fix,
         files: files.into_iter().map(|(p, a, d)| (p.into(), a, d)).collect(),
+        raw_file_count,
     }
 }
 
@@ -405,4 +411,159 @@ fn nested_swift_package_manifest_does_not_hide_dead_targets_and_non_source_scope
     let scoped_rep = run_radar(&cfg, &GraphConfig::default(), &scoped_docs);
     assert_eq!(scoped_rep.hotspots.len(), 1);
     assert_eq!(scoped_rep.hotspots[0].file, "docs/guide.md");
+}
+
+fn build_hidden_co_change_input() -> RadarInput {
+    let bulk_commit = CommitEntry {
+        hash: "bulk".into(),
+        subject: "chore: repo-wide format".into(),
+        is_fix: false,
+        files: vec![("src/busy_x.ts".into(), 1, 0), ("src/busy_y.ts".into(), 1, 0)],
+        raw_file_count: 25,
+    };
+
+    let file_lines = BTreeMap::from([
+        ("src/a.ts".into(), 50),
+        ("src/b.ts".into(), 40),
+        ("docs/API.md".into(), 30),
+        ("src/covered_a.ts".into(), 30),
+        ("src/covered_b.ts".into(), 30),
+        ("docs/foo.md".into(), 20),
+        ("docs/foo.zh.md".into(), 20),
+        ("docs/bar.zh.md".into(), 20),
+        ("locales/en.json".into(), 20),
+        ("locales/zh.json".into(), 20),
+        ("mirror/en.json".into(), 20),
+        ("mirror/src.txt".into(), 10),
+        ("mirror/dst.txt".into(), 10),
+        ("src/busy_x.ts".into(), 50),
+        ("src/busy_y.ts".into(), 50),
+    ]);
+
+    RadarInput {
+        file_lines,
+        git_history: GitHistory {
+            is_git_repo: true,
+            has_commits: true,
+            commits: vec![
+                mk_commit("rel2", "v1.2.3", false, vec![("src/a.ts", 1, 1)]),
+                mk_commit("rel1", "1.2.2", false, vec![("src/a.ts", 1, 1)]),
+                mk_commit("h3", "Revert \"feat: broken parser\"", false, vec![("src/a.ts", 10, 2), ("src/b.ts", 8, 1), ("docs/API.md", 2, 0)]),
+                mk_commit("h2", "revert!: breaking rollback", false, vec![("src/a.ts", 5, 1), ("src/b.ts", 4, 1), ("docs/API.md", 2, 0)]),
+                mk_commit("h1", "feat: pair 1", false, vec![("src/a.ts", 5, 1), ("src/b.ts", 4, 1), ("docs/API.md", 2, 0)]),
+                mk_commit("d3", "feat: d3", false, vec![("src/covered_a.ts", 2, 0), ("src/covered_b.ts", 2, 0)]),
+                mk_commit("d2", "feat: d2", false, vec![("src/covered_a.ts", 2, 0), ("src/covered_b.ts", 2, 0)]),
+                mk_commit("d1", "feat: d1", false, vec![("src/covered_a.ts", 2, 0), ("src/covered_b.ts", 2, 0)]),
+                mk_commit("p3", "docs: p3", false, vec![("docs/foo.md", 1, 0), ("docs/foo.zh.md", 1, 0), ("docs/bar.zh.md", 1, 0)]),
+                mk_commit("p2", "docs: p2", false, vec![("docs/foo.md", 1, 0), ("docs/foo.zh.md", 1, 0), ("docs/bar.zh.md", 1, 0)]),
+                mk_commit("p1", "docs: p1", false, vec![("docs/foo.md", 1, 0), ("docs/foo.zh.md", 1, 0), ("docs/bar.zh.md", 1, 0)]),
+                // locales/en.json <-> locales/zh.json (key_parity) + locales/en.json <-> mirror/en.json (mirror)
+                // transitively covers mirror/en.json <-> locales/zh.json!
+                mk_commit("k3", "i18n: k3", false, vec![("locales/en.json", 1, 0), ("locales/zh.json", 1, 0), ("mirror/en.json", 1, 0)]),
+                mk_commit("k2", "i18n: k2", false, vec![("locales/en.json", 1, 0), ("locales/zh.json", 1, 0), ("mirror/en.json", 1, 0)]),
+                mk_commit("k1", "i18n: k1", false, vec![("locales/en.json", 1, 0), ("locales/zh.json", 1, 0), ("mirror/en.json", 1, 0)]),
+                mk_commit("m3", "mirror: m3", false, vec![("mirror/src.txt", 1, 0), ("mirror/dst.txt", 1, 0)]),
+                mk_commit("m2", "mirror: m2", false, vec![("mirror/src.txt", 1, 0), ("mirror/dst.txt", 1, 0)]),
+                mk_commit("m1", "mirror: m1", false, vec![("mirror/src.txt", 1, 0), ("mirror/dst.txt", 1, 0)]),
+                bulk_commit.clone(),
+                bulk_commit.clone(),
+                bulk_commit,
+            ],
+        },
+        ..Default::default()
+    }
+}
+
+fn build_declared_contracts() -> (Vec<crate::config::CoChangeRule>, crate::config::SyncConfig) {
+    use crate::config::{CoChangeRule, KeyParityRule, MirrorRule, SyncConfig};
+    use crate::model::Severity;
+
+    let cc = |id: &str, when: &str, req: &str| CoChangeRule {
+        id: id.into(),
+        when: vec![when.into()],
+        exclude: vec![],
+        when_matching: None,
+        require: vec![req.into()],
+        require_all: false,
+        severity: Severity::Error,
+        message: "sync".into(),
+        why: None,
+        hint: None,
+    };
+    let mirror = |name: &str, source: &str, target: &str| MirrorRule {
+        name: name.into(),
+        source: source.into(),
+        target: target.into(),
+        exclude: vec![],
+        ignore_line_endings: true,
+        severity: Severity::Error,
+        why: None,
+        hint: None,
+    };
+    let co_changes = vec![
+        cc("hub-api-docs", "src/*.ts", "docs/API.md"),
+        cc("static-pair", "src/covered_a.ts", "src/covered_b.ts"),
+        cc("param-docs", "docs/{stem}.md", "docs/{stem}.zh.md"),
+    ];
+    let sync = SyncConfig {
+        mirrors: vec![
+            mirror("m1", "mirror/src.txt", "mirror/dst.txt"),
+            mirror("m-en", "locales/en.json", "mirror/en.json"),
+        ],
+        key_parity: vec![KeyParityRule {
+            name: "i18n".into(),
+            base: "locales/en.json".into(),
+            targets: vec!["locales/*.json".into()],
+            exclude: vec![],
+            forbid_extra: true,
+            forbid_empty: false,
+            ignore_plural_suffixes: vec![],
+            allowlist: vec![],
+            severity: Severity::Error,
+            why: None,
+            hint: None,
+        }],
+    };
+    (co_changes, sync)
+}
+
+#[test]
+fn radar_filters_ignored_commits_and_detects_hidden_co_changes_and_revert_hotspots() {
+    let cfg = RadarConfig {
+        max_commits: 20,
+        ignore_commit_patterns: vec![r"^v?\d+\.\d+\.\d+$".into()],
+        co_change_min_commits: 3,
+        co_change_min_confidence_pct: 70,
+        top_hidden_co_changes: 10,
+        ..RadarConfig::default()
+    };
+    let input = build_hidden_co_change_input();
+    let (co_changes, sync) = build_declared_contracts();
+    let report = run_radar_with_contracts(&cfg, &GraphConfig::default(), &co_changes, &sync, &input);
+
+    assert!(
+        report.revert_hotspots.iter().any(|r| r.directory == "src" && r.revert_count == 2),
+        "revert_hotspots: {:?}",
+        report.revert_hotspots
+    );
+    let pairs: Vec<(&str, &str)> = report
+        .hidden_co_changes
+        .iter()
+        .map(|h| (h.file_a.as_str(), h.file_b.as_str()))
+        .collect();
+    assert!(
+        pairs.contains(&("src/a.ts", "src/b.ts")),
+        "broad co_change hub (docs/API.md) must not suppress src/a.ts <-> src/b.ts: {pairs:?}"
+    );
+    assert!(!pairs.contains(&("docs/API.md", "src/a.ts")), "direct hub edge should be suppressed: {pairs:?}");
+    assert!(
+        pairs.contains(&("docs/bar.zh.md", "docs/foo.md")),
+        "mismatched parameterized stem must not be suppressed: {pairs:?}"
+    );
+    assert!(!pairs.contains(&("src/covered_a.ts", "src/covered_b.ts")), "pairs: {pairs:?}");
+    assert!(!pairs.contains(&("docs/foo.md", "docs/foo.zh.md")), "pairs: {pairs:?}");
+    assert!(!pairs.contains(&("locales/en.json", "locales/zh.json")), "pairs: {pairs:?}");
+    assert!(!pairs.contains(&("locales/zh.json", "mirror/en.json")), "transitive mirror+key_parity should be suppressed: {pairs:?}");
+    assert!(!pairs.contains(&("mirror/src.txt", "mirror/dst.txt")), "pairs: {pairs:?}");
+    assert!(!pairs.contains(&("src/busy_x.ts", "src/busy_y.ts")), "pairs: {pairs:?}");
 }

@@ -541,6 +541,8 @@ fn build_go_metric(node: Node<'_>, name: String, src: &str) -> FunctionMetric {
         name,
         start_line,
         end_line,
+        start_byte: node.start_byte(),
+        end_byte: node.end_byte(),
         line_count: end_line.saturating_sub(start_line) + 1,
         cyclomatic: count_cyclomatic(node, src, is_go_branch),
     }

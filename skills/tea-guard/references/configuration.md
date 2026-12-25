@@ -151,13 +151,14 @@ List of `{ id, when, exclude, when_matching, require, require_all: false, severi
 ### `pattern`
 
 - `presets`: default (`extends_defaults: true`): `no-bare-to-throw`, `no-empty-catch`, `no-only-tests`; opt-in: `no-bare-todo`.
-- `rules[]`: `{ id, paths: ["**/*"], exclude, regex, mask_comments_and_strings: false, multiline: false, query, language, severity, message, why, hint }` (`message` is required non-empty). Set **either** `regex` **or** Tree-sitter `query` + `language`; `mask_comments_and_strings` and `multiline` are rejected on `query` rules.
+- `rules[]`: `{ id, paths: ["**/*"], exclude, regex, all_of: [], unless_matching, within: file|function, mask_comments_and_strings: false, multiline: false, query, language, severity, message, why, hint }` (`message` is required non-empty). Set **either** regex matcher(s) (`regex` and/or `all_of`) **or** Tree-sitter `query` + `language`; `within: function`, `all_of`, `unless_matching`, `mask_comments_and_strings`, and `multiline` are rejected on `query` rules.
+  - `within: function` evaluates `all_of` / `regex` and `unless_matching` inside each parsed Tree-sitter function body independently (masking out nested closures/functions; combinable with `mask_comments_and_strings: true`). Scoped rules always match multi-line slices with `(?m)` line anchors.
 - Accepted `language` values (for `pattern.rules` and `primitives`): `typescript`, `tsx`, `javascript`, `jsx`, `go`, `python`, `rust`, `java`, `kotlin`, `scala`, `swift`, `php`, `ruby`, `csharp`/`c#`, `c`, `cpp`/`c++`, `lua`.
 
 ### `radar`
 
 All fields optional (for read-only `tea-guard report`):
-`window_days: 14`, `max_commits: 200`, `dir_depth: 2`, `fix_streak_threshold: 3`, `top_hotspots: 10`, `orphan_exclude: []`, `top_orphans: 20`, `cross_domain_fix_threshold: 3` (`>= 2`), `top_cross_domain_fixes: 10`, `bypass_min_wrapper_callers: 3` (`>= 3`), `bypass_ignore: []`, `top_bypasses: 10`, `top_dirs: 10`, `top_todos: 10`.
+`window_days: 14`, `max_commits: 200`, `ignore_commit_patterns: []` (regexes filtering noisy subjects like release bumps before capping `max_commits`; scans up to `max(max_commits * 10, 2000)` commits within `window_days` and warns if capped), `dir_depth: 2`, `fix_streak_threshold: 3`, `top_hotspots: 10`, `orphan_exclude: []`, `top_orphans: 20`, `cross_domain_fix_threshold: 3` (`>= 2`), `top_cross_domain_fixes: 10`, `co_change_min_commits: 3` (`>= 2`), `co_change_min_confidence_pct: 70` (`1..=100`), `top_hidden_co_changes: 10` (surfaces unconfigured co-change pairs not covered by `co_change`, `sync.mirrors`, or `sync.key_parity`), `bypass_min_wrapper_callers: 3` (`>= 3`), `bypass_ignore: []`, `top_bypasses: 10`, `top_dirs: 10` (also caps `REVERT_HOTSPOT` entries), `top_todos: 10`.
 
 ### `languages`
 

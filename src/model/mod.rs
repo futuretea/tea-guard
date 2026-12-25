@@ -302,6 +302,10 @@ pub struct FunctionMetric {
     pub name: String,
     pub start_line: usize,
     pub end_line: usize,
+    #[serde(default)]
+    pub start_byte: usize,
+    #[serde(default)]
+    pub end_byte: usize,
     pub line_count: usize,
     pub cyclomatic: usize,
 }
@@ -406,6 +410,8 @@ pub struct CommitEntry {
     pub subject: String,
     pub is_fix: bool,
     pub files: Vec<(String, usize, usize)>,
+    #[serde(default)]
+    pub raw_file_count: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

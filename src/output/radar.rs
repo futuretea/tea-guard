@@ -127,6 +127,20 @@ fn write_radar_hygiene_agent(out: &mut String, report: &RadarReport) {
             bp.sample_files.join(",")
         );
     }
+    for hc in &report.hidden_co_changes {
+        let _ = writeln!(
+            out,
+            "HIDDEN_CO_CHANGE {} <-> {} | co_commits={} confidence={}%",
+            hc.file_a, hc.file_b, hc.co_commits, hc.confidence_pct
+        );
+    }
+    for rv in &report.revert_hotspots {
+        let _ = writeln!(
+            out,
+            "REVERT_HOTSPOT {} | reverts={}",
+            rv.directory, rv.revert_count
+        );
+    }
 }
 
 fn write_radar_topology_and_debt_agent(out: &mut String, report: &RadarReport) {
@@ -340,6 +354,31 @@ fn write_radar_primitives_human(out: &mut String, report: &RadarReport) {
                 bp.wrapper_callers,
                 bp.bypass_count,
                 bp.sample_files.join(", ")
+            );
+        }
+    }
+    if !report.hidden_co_changes.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nHidden co-change pairs (frequent co-commits without co_change/sync rules):"
+        );
+        for hc in &report.hidden_co_changes {
+            let _ = writeln!(
+                out,
+                "  {} <-> {} — {} co-commits ({}% confidence; {} / {} commits)",
+                hc.file_a, hc.file_b, hc.co_commits, hc.confidence_pct, hc.commits_a, hc.commits_b
+            );
+        }
+    }
+    if !report.revert_hotspots.is_empty() {
+        let _ = writeln!(out, "\nRevert hotspots:");
+        for rv in &report.revert_hotspots {
+            let _ = writeln!(
+                out,
+                "  {} — {} revert commit(s) ({})",
+                rv.directory,
+                rv.revert_count,
+                rv.recent_reverts.join("; ")
             );
         }
     }

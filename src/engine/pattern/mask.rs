@@ -10,6 +10,23 @@ pub(super) fn mask_comments_and_strings(src: &str, parsed: &ParsedFile) -> Strin
     String::from_utf8(buf).expect("masking UTF-8 codepoint-aligned CST spans preserves valid UTF-8")
 }
 
+/// Mask comments and string literals in an arbitrary source string (e.g. git base revision).
+pub(super) fn mask_source_str(src: &str, lang: Language) -> String {
+    let mut parser = tree_sitter::Parser::new();
+    if parser
+        .set_language(&crate::lang::tree_sitter_language(lang))
+        .is_err()
+    {
+        return src.to_string();
+    }
+    let Some(tree) = parser.parse(src, None) else {
+        return src.to_string();
+    };
+    let mut buf = src.as_bytes().to_vec();
+    mask_node(lang, tree.root_node(), &mut buf);
+    String::from_utf8(buf).unwrap_or_else(|_| src.to_string())
+}
+
 fn mask_byte_range(buf: &mut [u8], start: usize, end: usize) {
     let lo = start.min(buf.len());
     let hi = end.min(buf.len());
