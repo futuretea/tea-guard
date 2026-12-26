@@ -6,7 +6,7 @@ Thanks for your interest in contributing to `tea-guard`!
 
 - **Rust** stable toolchain (`cargo`, `clippy`)
 - **Git** (used by diff-mode and radar integration tests)
-- **Node.js >= 18** (only needed when touching `npm/` or `scripts/stage-npm-packages.mjs`)
+- **Node.js >= 18** for npm packaging; **18.3+** for the optional local benchmark
 
 ## Local Verification Workflow
 
@@ -26,6 +26,19 @@ cargo test
 cargo build --release
 ./target/release/tea-guard check --all --format agent
 ```
+
+## Compare two local builds (optional)
+
+Save the old release binary **outside** the checkout before rebuilding. From this repository, point both builds at the same unchanged Git working tree:
+
+```bash
+node scripts/benchmark.mjs --repo /path/to/checkout \
+  --old /path/to/previous/tea-guard --new target/release/tea-guard
+```
+
+The script runs `check --diff HEAD~100`, `check`, `check --all` (JSON), and `report` (JSON and HTML). For a shorter history, pass `--diff HEAD~1` or another available revision. Each scenario defaults to `--warmup 1 --runs 5` pairs, alternating which build runs first. It prints median wall time and median peak RSS, old to new; negative percentages mean less time or memory. There is no speed threshold.
+
+Every run, including warmup, must match the first old run's stdout, stderr and exit code. Findings (`check` exit 1) are valid; mismatches and execution errors stop the benchmark with a nonzero exit. Use trusted binaries and a stable checkout. The benchmark isolates the plugin trust ledger and clears explicit plugin trust. It requires macOS or Linux with `/usr/bin/time` (GNU-compatible `-f %M` on Linux). Run `node --test scripts/benchmark.test.mjs` to test the script.
 
 ## Architecture Boundaries
 
