@@ -171,6 +171,27 @@ fn run_func_diff(cfg: &SizeConfig, base_src: &str, cur_src: &str, hunk: LineRang
 }
 
 #[test]
+fn diff_function_warnings_keep_occurrences_after_in_limit_methods() {
+    let cfg = SizeConfig {
+        warn_func_lines: Some(2),
+        warn_cyclomatic: Some(1),
+        ..SizeConfig::default()
+    };
+    let base = "class A { run() {} }\nclass B { run() {} }\nclass C { run() {} }";
+    let current = "class A { run() {} }\nclass B { run() { if (ok) return; } }\nclass C { run() {\n  return;\n} }";
+    let diags = run_func_diff(&cfg, base, current, LineRange { start: 1, end: 5 });
+    assert_eq!(diags.len(), 2);
+    for diag in &diags {
+        assert_eq!(diag.severity, Severity::Warn);
+        assert!(diag.message.contains("crossed limit"));
+    }
+    assert_eq!(diags[0].rule_id, "size/func-cyclomatic");
+    assert_eq!(diags[0].fingerprint_key.as_deref(), Some("fn:run#1:warn"));
+    assert_eq!(diags[1].rule_id, "size/func-lines");
+    assert_eq!(diags[1].fingerprint_key.as_deref(), Some("fn:run#2:warn"));
+}
+
+#[test]
 fn diff_mode_legacy_func_small_growth_passes_and_excess_growth_fails() {
     let cfg = SizeConfig { max_func_lines: 6, legacy_func_growth_limit: 2, ..SizeConfig::default() };
     let base_src = "export function legacyLong() {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n  const d = 4;\n  const e = 5;\n  return a + b + c + d + e;\n}\n";

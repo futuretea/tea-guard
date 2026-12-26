@@ -3,7 +3,9 @@ use crate::model::{
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+mod snapshots;
 
 pub fn is_git_repo(repo_root: &Path) -> bool {
     let out = Command::new("git")
@@ -269,7 +271,7 @@ fn load_diff_baseline_scoped(
     )?;
     collect_untracked_files(repo_root, pathspecs, &scanned_map, &mut baseline)?;
     collect_diff_hunks(repo_root, &resolved_sha, &prefix, pathspecs, &scanned_map, &mut baseline)?;
-    load_base_snapshots(repo_root, &resolved_sha, &prefix, &mut baseline);
+    snapshots::load(repo_root, &resolved_sha, &prefix, &mut baseline);
     Ok(baseline)
 }
 
@@ -416,27 +418,26 @@ fn collect_diff_hunks(
     Ok(())
 }
 
-fn load_base_snapshots(
-    repo_root: &Path,
-    resolved_sha: &str,
-    prefix: &str,
-    baseline: &mut DiffBaseline,
-) {
-    for rel in &baseline.changed_files {
-        if baseline.added_files.contains(rel) {
-            continue;
-        }
-        let spec = format!("{resolved_sha}:{prefix}{rel}");
-        let Ok(out) = Command::new("git").args(["show", &spec]).current_dir(repo_root).output() else {
-            continue;
-        };
-        if out.status.success() {
-            if let Ok(base_text) = String::from_utf8(out.stdout) {
-                baseline.base_line_counts.insert(rel.clone(), base_text.lines().count());
-                baseline.base_contents.insert(rel.clone(), base_text);
-            }
-        }
+fn spawn_blob_batch(repo_root: &Path) -> std::io::Result<std::process::Child> {
+    Command::new("git")
+        .args(["cat-file", "--batch=%(objecttype) %(objectsize)"])
+        .current_dir(repo_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+fn show_snapshot(repo_root: &Path, spec: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["show", spec])
+        .current_dir(repo_root)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
+    String::from_utf8(out.stdout).ok()
 }
 
 enum ParsedHunk {

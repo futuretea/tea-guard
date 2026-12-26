@@ -160,7 +160,7 @@ mod tests {
     use std::process::Command;
     use tempfile::TempDir;
 
-    fn run_git(dir: &Path, args: &[&str]) {
+    pub(super) fn run_git(dir: &Path, args: &[&str]) {
         let out = Command::new("git")
             .args(args)
             .current_dir(dir)
@@ -174,7 +174,7 @@ mod tests {
         );
     }
 
-    fn init_temp_git_repo() -> TempDir {
+    pub(super) fn init_temp_git_repo() -> TempDir {
         let dir = TempDir::new().unwrap();
         run_git(dir.path(), &["init"]);
         run_git(dir.path(), &["config", "user.email", "test@example.com"]);

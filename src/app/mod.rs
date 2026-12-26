@@ -232,7 +232,7 @@ fn run_check_engines(
     files: &[crate::model::FileSnapshot],
     parsed_map: &HashMap<&str, &ParsedFile>,
     all_edges: &[ImportEdge],
-    rust_mod_edges: &[(String, String)],
+    parsed_files: &[ParsedFile],
     baseline: Option<&DiffBaseline>,
     plugin_ctx: &plugin::PluginRunContext<'_>,
     class_artifacts: &[ClassArtifact],
@@ -244,16 +244,17 @@ fn run_check_engines(
     let class_ctx = class::ClassRunContext {
         files, class_artifacts, source_mtimes, baseline, config_file, strict_bytecode,
     };
-    let parsed_sources: Vec<String> = parsed_map.keys().map(|k| (*k).to_string()).collect();
     let ((graph_res, size_res), (pattern_res, (contract_res, plugin_res))) = rayon::join(
         || {
             rayon::join(
                 || {
                     let mut d = graph::run_graph(&cfg.graph, all_edges, changed_set)?;
-                    d.extend(graph::run_unreachable(
-                        &cfg.graph, &parsed_sources, all_edges, rust_mod_edges,
-                    )?);
-                    sort_diagnostics(&mut d);
+                    if !cfg.graph.no_unreachable.is_empty() {
+                        let sources: Vec<_> = parsed_map.keys().map(|k| (*k).to_string()).collect();
+                        let mods = lang::rust::collect_declared_mod_edges(files, parsed_files);
+                        d.extend(graph::run_unreachable(&cfg.graph, &sources, all_edges, &mods)?);
+                        sort_diagnostics(&mut d);
+                    }
                     Ok::<Vec<Diagnostic>, AppError>(d)
                 },
                 || size::run_size(&cfg.size, files, parsed_map, baseline),
@@ -456,7 +457,6 @@ fn cmd_check(
         .map(|p| (p.rel_path.as_str(), p))
         .collect();
     let (all_edges, unresolved) = collect_edges_and_unresolved(&parsed_files, scope.as_ref());
-    let rust_mod_edges = lang::rust::collect_declared_mod_edges(&files, &parsed_files);
 
     let plugin_files: Vec<String> = match &baseline {
         Some(b) => b.changed_files.iter().cloned().collect(),
@@ -479,7 +479,7 @@ fn cmd_check(
 
     let class_inputs = load_class_inputs(repo_root, &cfg, &files)?;
     let engines_out = run_check_engines(
-        repo_root, &cfg, &files, &parsed_map, &all_edges, &rust_mod_edges,
+        repo_root, &cfg, &files, &parsed_map, &all_edges, &parsed_files,
         baseline.as_ref(), &plugin_ctx, &class_inputs.artifacts,
         &class_inputs.source_mtimes, class_inputs.strict_bytecode,
     )?;

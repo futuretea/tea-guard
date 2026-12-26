@@ -395,6 +395,30 @@ fn ratchet_violation(
     }
 }
 
+fn ratchet_candidates<'a>(
+    limits: &EffectiveSizeLimits,
+    rel: &str,
+    functions: &'a [FunctionMetric],
+    baseline: Option<&DiffBaseline>,
+) -> Vec<(&'a FunctionMetric, usize)> {
+    let line_limit = limits.warn_func_lines.unwrap_or(usize::MAX).min(limits.max_func_lines);
+    let cc_limit = limits.warn_cyclomatic.unwrap_or(usize::MAX).min(limits.max_cyclomatic);
+    let mut name_occ = HashMap::new();
+    let mut candidates = Vec::new();
+    for f in functions {
+        // Only over-limit functions can violate the ratchet, but all occurrences
+        // contribute to the fingerprint of later functions with the same name.
+        let occ = name_occ.entry(f.name.as_str()).or_insert(0);
+        if (f.line_count > line_limit || f.cyclomatic > cc_limit)
+            && baseline.is_none_or(|b| b.overlaps_range(rel, f.start_line, f.end_line))
+        {
+            candidates.push((f, *occ));
+        }
+        *occ += 1;
+    }
+    candidates
+}
+
 fn check_functions(
     limits: &EffectiveSizeLimits,
     rel: &str,
@@ -402,23 +426,8 @@ fn check_functions(
     baseline: Option<&DiffBaseline>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let mut name_occ: HashMap<&str, usize> = HashMap::new();
-    let touched: Vec<(&FunctionMetric, usize)> = parsed
-        .functions
-        .iter()
-        .filter_map(|f| {
-            let occ = {
-                let c = name_occ.entry(f.name.as_str()).or_insert(0);
-                let cur = *c;
-                *c += 1;
-                cur
-            };
-            baseline
-                .is_none_or(|b| b.overlaps_range(rel, f.start_line, f.end_line))
-                .then_some((f, occ))
-        })
-        .collect();
-    if touched.is_empty() {
+    let candidates = ratchet_candidates(limits, rel, &parsed.functions, baseline);
+    if candidates.is_empty() {
         return;
     }
 
@@ -433,7 +442,7 @@ fn check_functions(
         base_by_name.entry(bf.name.as_str()).or_default().push(bf);
     }
 
-    for (func, occ) in touched {
+    for (func, occ) in candidates {
         let base_fn = base_by_name
             .get(func.name.as_str())
             .and_then(|cs| cs.iter().copied().min_by_key(|bf| bf.start_line.abs_diff(func.start_line)));
