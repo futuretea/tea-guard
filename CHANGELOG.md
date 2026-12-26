@@ -4,6 +4,17 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
+## [0.12.1] - 2026-12-26
+
+### Changed
+
+- **Lower peak memory for checks and reports**: finish tree-dependent analysis per file and release syntax trees before repository-wide checks.
+- **Faster diff checks**: batch Git snapshot reads, skip unnecessary historical function parsing, and compare independent historical sources in parallel while preserving diagnostic order.
+
+### Added
+
+- **Local performance comparison**: `scripts/benchmark.mjs` compares wall time, peak RSS, output and exit codes across two CLI builds. See [CONTRIBUTING.md](CONTRIBUTING.md#compare-two-local-builds-optional).
+
 ## [0.12.0] - 2026-12-24
 
 ### Added
@@ -157,6 +168,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Core engines: `graph` (`no_relative_parent`, `layer_stacks`, `isolate`, `no_cycles`, `forbid_imports`), diff-aware four-state `size` ratchet, AST/regex `pattern` rules and built-in presets, Git entropy `radar`, and fail-closed external `plugins` protocol with SHA-256 trust ledger.
 - Automated 5-platform GitHub Releases (`SHA256SUMS.txt`) and `@futuretea/tea-guard` npm wrapper + platform packages distribution.
 
+[0.12.1]: https://github.com/futuretea/tea-guard/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/futuretea/tea-guard/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/futuretea/tea-guard/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/futuretea/tea-guard/compare/v0.10.0...v0.10.1

@@ -69,7 +69,7 @@ fn read_blob(reader: &mut impl BufRead) -> io::Result<Option<String>> {
     let count = reader.take(size).read_to_end(&mut bytes)?;
     let mut separator = [0];
     reader.read_exact(&mut separator)?;
-    if count as u64 != size || separator != [b'\n'] {
+    if count as u64 != size || separator != *b"\n" {
         return Err(io::Error::other("invalid git blob framing"));
     }
     Ok(String::from_utf8(bytes).ok())
