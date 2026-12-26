@@ -171,6 +171,67 @@ fn run_func_diff(cfg: &SizeConfig, base_src: &str, cur_src: &str, hunk: LineRang
 }
 
 #[test]
+fn parallel_history_requires_two_included_sources() {
+    let cfg = SizeConfig {
+        exclude_tests: true,
+        exclude: vec!["gen/**".into()],
+        ..SizeConfig::default()
+    };
+    let exclude = build_exclude_set(&cfg.exclude).unwrap();
+    let mut base = DiffBaseline::default();
+    assert!(!has_parallel_history(&cfg, &exclude, None));
+    for path in ["README.md", "guide.md", "gen/a.ts", "b.test.ts", "src/a.ts"] {
+        base.changed_files.insert(path.into());
+        base.base_contents.insert(path.into(), String::new());
+        assert!(!has_parallel_history(&cfg, &exclude, Some(&base)), "{path}");
+    }
+    base.changed_files.insert("src/b.go".into());
+    base.base_contents.insert("src/b.go".into(), String::new());
+    assert!(has_parallel_history(&cfg, &exclude, Some(&base)));
+}
+
+#[test]
+fn diff_ratchets_use_per_file_history_and_preserve_input_order() {
+    let cfg = SizeConfig {
+        max_file_lines: 2,
+        max_func_lines: 2,
+        max_cyclomatic: 1,
+        ..SizeConfig::default()
+    };
+    let current = "function run() {\n  if (ready) return;\n}\n";
+    let mut baseline = DiffBaseline::default();
+    let mut files = Vec::new();
+    for (path, previous) in [
+        ("z.ts", "function run() {}\n"),
+        ("legacy.ts", "function run() {\n  if (old) return;\n}\n"),
+        ("a.ts", "function run() { return; }\n"),
+    ] {
+        files.push(FileSnapshot {
+            rel_path: path.into(),
+            content: current.into(),
+            line_count: current.lines().count(),
+        });
+        baseline.changed_files.insert(path.into());
+        baseline.changed_hunks.insert(path.into(), vec![LineRange { start: 2, end: 2 }]);
+        baseline.base_line_counts.insert(path.into(), previous.lines().count());
+        baseline.base_contents.insert(path.into(), previous.into());
+    }
+    let parsed = parse_all(&files, &ResolverContext::default());
+    let parsed_map = parsed.iter().map(|p| (p.rel_path.as_str(), p)).collect();
+    let diags = run_size(&cfg, &files, &parsed_map, Some(&baseline)).unwrap();
+    let findings: Vec<_> = diags.iter().map(|d| (d.file.as_str(), d.rule_id.as_str())).collect();
+    assert_eq!(findings, [
+        ("z.ts", "size/file-lines"),
+        ("z.ts", "size/func-lines"),
+        ("z.ts", "size/func-cyclomatic"),
+        ("a.ts", "size/file-lines"),
+        ("a.ts", "size/func-lines"),
+        ("a.ts", "size/func-cyclomatic"),
+    ]);
+    assert!(diags.iter().all(|d| d.message.contains("crossed limit")));
+}
+
+#[test]
 fn diff_function_warnings_keep_occurrences_after_in_limit_methods() {
     let cfg = SizeConfig {
         warn_func_lines: Some(2),

@@ -9,6 +9,7 @@ use crate::model::{
     FunctionMetric, Language, RuleMatchCount, Severity, StaleOverrideEntry,
 };
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 struct EffectiveSizeLimits {
@@ -86,7 +87,7 @@ pub fn run_size(
 pub(crate) fn run_with_metrics<'a>(
     cfg: &SizeConfig,
     files: &[FileSnapshot],
-    functions: impl Fn(&str) -> Option<&'a [FunctionMetric]>,
+    functions: impl Fn(&str) -> Option<&'a [FunctionMetric]> + Sync,
     baseline: Option<&DiffBaseline>,
 ) -> Result<Vec<Diagnostic>, AppError> {
     if !cfg.enabled {
@@ -94,16 +95,12 @@ pub(crate) fn run_with_metrics<'a>(
     }
     let exclude = build_exclude_set(&cfg.exclude)?;
     let overrides = compile_overrides(cfg)?;
-    let mut diags = Vec::new();
-
-    for file in files {
+    let check_file = |file: &FileSnapshot, diags: &mut Vec<Diagnostic>| {
         let rel = normalize_rel_path(&file.rel_path);
-        if Language::from_path(&rel).is_none()
-            || (cfg.exclude_tests && is_test_path(&rel))
-            || exclude.is_match(rel.as_str())
-            || baseline.is_some_and(|b| !b.changed_files.contains(&rel))
+        if baseline.is_some_and(|b| !b.changed_files.contains(&rel))
+            || !is_size_source(cfg, &exclude, &rel)
         {
-            continue;
+            return;
         }
         let limits = resolve_limits(cfg, &overrides, &rel);
         let base_lines = baseline.and_then(|b| {
@@ -121,13 +118,46 @@ pub(crate) fn run_with_metrics<'a>(
             limits.warn_file_lines,
             limits.max_file_lines,
             limits.legacy_growth_limit,
-            &mut diags,
+            diags,
         );
         if let Some(metrics) = functions(&rel).or_else(|| functions(&file.rel_path)) {
-            check_functions(&limits, &rel, metrics, baseline, &mut diags);
+            check_functions(&limits, &rel, metrics, baseline, diags);
         }
+    };
+
+    if has_parallel_history(cfg, &exclude, baseline) {
+        // Keep file order independent of when each historical parse completes.
+        return Ok(files
+            .par_iter()
+            .flat_map_iter(|file| {
+                let mut diags = Vec::new();
+                check_file(file, &mut diags);
+                diags
+            })
+            .collect());
+    }
+    let mut diags = Vec::new();
+    for file in files {
+        check_file(file, &mut diags);
     }
     Ok(diags)
+}
+
+fn is_size_source(cfg: &SizeConfig, exclude: &GlobSet, rel: &str) -> bool {
+    Language::from_path(rel).is_some()
+        && !(cfg.exclude_tests && is_test_path(rel))
+        && !exclude.is_match(rel)
+}
+
+fn has_parallel_history(cfg: &SizeConfig, exclude: &GlobSet, baseline: Option<&DiffBaseline>) -> bool {
+    // Git snapshots cover modified text files, including docs and excluded sources.
+    baseline.is_some_and(|base| {
+        base.base_contents
+            .keys()
+            .filter(|rel| is_size_source(cfg, exclude, rel))
+            .nth(1)
+            .is_some()
+    })
 }
 
 pub fn collect_rule_matches(cfg: &SizeConfig, file_paths: &[String]) -> Vec<RuleMatchCount> {
