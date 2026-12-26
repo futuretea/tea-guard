@@ -1,3 +1,4 @@
+mod analysis;
 mod baseline;
 mod files_mode;
 mod init;
@@ -8,15 +9,15 @@ mod rule_health;
 mod scope;
 mod self_test;
 
+use analysis::{analyze, Analysis, Mode};
 use crate::cli::{CheckArgs, Cli, Commands};
 use crate::config::{self, EffectiveConfig, EmptyRuleAction};
-use crate::engine::{class, co_change, docs, graph, openapi, pattern, plugin, size, sql, structure, sync};
+use crate::engine::{class, co_change, docs, graph, openapi, plugin, size, sql, structure, sync};
 use crate::fs::{self, classfiles, git};
-use crate::lang::{self, ParsedFile, ResolverContext};
+use crate::lang::ResolverContext;
 use crate::model::{
     assign_fingerprints, ignore_matches_diag, sort_diagnostics, AppError, CheckReport,
-    ClassArtifact, Diagnostic, DiffBaseline, EngineKind, IgnoreDirective, ImportEdge,
-    RuleMatchCount, Severity, UnresolvedImport,
+    ClassArtifact, Diagnostic, DiffBaseline, EngineKind, IgnoreDirective, RuleMatchCount, Severity,
 };
 use globset::GlobBuilder;
 use crate::output;
@@ -160,7 +161,6 @@ fn is_ci_env() -> bool {
 
 struct CheckEnginesOutput {
     raw_diags: Vec<Diagnostic>,
-    ignores: Vec<IgnoreDirective>,
     warnings: Vec<String>,
 }
 
@@ -230,45 +230,39 @@ fn run_check_engines(
     repo_root: &Path,
     cfg: &EffectiveConfig,
     files: &[crate::model::FileSnapshot],
-    parsed_map: &HashMap<&str, &ParsedFile>,
-    all_edges: &[ImportEdge],
-    parsed_files: &[ParsedFile],
+    analysis: &Analysis,
+    pattern_res: Result<Vec<Diagnostic>, AppError>,
     baseline: Option<&DiffBaseline>,
     plugin_ctx: &plugin::PluginRunContext<'_>,
-    class_artifacts: &[ClassArtifact],
-    source_mtimes: &HashMap<String, u128>,
-    strict_bytecode: bool,
+    class_inputs: &ClassInputs,
 ) -> Result<CheckEnginesOutput, AppError> {
     let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
     let changed_set = baseline.map(|b| &b.changed_files);
     let class_ctx = class::ClassRunContext {
-        files, class_artifacts, source_mtimes, baseline, config_file, strict_bytecode,
+        files, class_artifacts: &class_inputs.artifacts, source_mtimes: &class_inputs.source_mtimes,
+        baseline, config_file, strict_bytecode: class_inputs.strict_bytecode,
     };
-    let ((graph_res, size_res), (pattern_res, (contract_res, plugin_res))) = rayon::join(
+    let ((graph_res, size_res), (contract_res, plugin_res)) = rayon::join(
         || {
             rayon::join(
                 || {
-                    let mut d = graph::run_graph(&cfg.graph, all_edges, changed_set)?;
+                    let mut d = graph::run_graph(&cfg.graph, &analysis.imports, changed_set)?;
                     if !cfg.graph.no_unreachable.is_empty() {
-                        let sources: Vec<_> = parsed_map.keys().map(|k| (*k).to_string()).collect();
-                        let mods = lang::rust::collect_declared_mod_edges(files, parsed_files);
-                        d.extend(graph::run_unreachable(&cfg.graph, &sources, all_edges, &mods)?);
+                        let sources: Vec<_> = analysis.functions.keys().cloned().collect();
+                        d.extend(graph::run_unreachable(
+                            &cfg.graph, &sources, &analysis.imports, &analysis.rust_mod_edges,
+                        )?);
                         sort_diagnostics(&mut d);
                     }
                     Ok::<Vec<Diagnostic>, AppError>(d)
                 },
-                || size::run_size(&cfg.size, files, parsed_map, baseline),
+                || analysis.run_size(&cfg.size, files, baseline),
             )
         },
         || {
             rayon::join(
-                || pattern::run_pattern(&cfg.pattern, files, parsed_map, baseline),
-                || {
-                    rayon::join(
-                        || run_contract_engines(repo_root, cfg, files, baseline, &class_ctx, config_file),
-                        || plugin::run_plugins(&cfg.plugins, plugin_ctx),
-                    )
-                },
+                || run_contract_engines(repo_root, cfg, files, baseline, &class_ctx, config_file),
+                || plugin::run_plugins(&cfg.plugins, plugin_ctx),
             )
         },
     );
@@ -279,15 +273,14 @@ fn run_check_engines(
     let (asset_diags, asset_paths) =
         run_asset_budget_checks(repo_root, cfg, baseline.map(|b| b.base_ref.as_str()))?;
     raw_diags.extend(asset_diags);
-    let pattern_out = pattern_res?;
-    raw_diags.extend(pattern_out.diagnostics);
+    raw_diags.extend(pattern_res?);
     let (contract_diags, class_warnings) = contract_res?;
     raw_diags.extend(contract_diags);
     raw_diags.extend(plugin_res?);
     raw_diags.extend(check_primitive_entries(cfg, files));
     let file_paths: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
     raw_diags.extend(rule_health::collect_empty_rule_diagnostics(cfg, &file_paths, &asset_paths));
-    Ok(CheckEnginesOutput { raw_diags, ignores: pattern_out.ignores, warnings: class_warnings })
+    Ok(CheckEnginesOutput { raw_diags, warnings: class_warnings })
 }
 
 pub(super) fn check_primitive_entries(
@@ -350,23 +343,6 @@ pub(super) fn collect_primitive_entry_matches(
             }
         })
         .collect()
-}
-
-fn collect_edges_and_unresolved(
-    parsed_files: &[ParsedFile],
-    scope: Option<&scope::ScopeFilter>,
-) -> (Vec<ImportEdge>, Vec<UnresolvedImport>) {
-    let mut all_edges: Vec<ImportEdge> = Vec::new();
-    let mut unresolved: Vec<UnresolvedImport> = Vec::new();
-    for pf in parsed_files {
-        all_edges.extend(pf.imports.iter().cloned());
-        unresolved.extend(pf.unresolved_imports.iter().cloned());
-    }
-    if let Some(sf) = scope {
-        unresolved.retain(|u| sf.matches_file(&u.file));
-    }
-    unresolved.sort_by(|a, b| (&a.file, a.line, &a.specifier).cmp(&(&b.file, b.line, &b.specifier)));
-    (all_edges, unresolved)
 }
 
 fn try_run_baseline_action(
@@ -451,12 +427,8 @@ fn cmd_check(
         resolve_diff_baseline(repo_root, args, &files, &cfg.exclude, &mut warnings)?;
 
     let resolver_ctx = ResolverContext::build(repo_root, &files, &cfg.languages)?;
-    let parsed_files = lang::parse_all(&files, &resolver_ctx);
-    let parsed_map: HashMap<&str, &ParsedFile> = parsed_files
-        .iter()
-        .map(|p| (p.rel_path.as_str(), p))
-        .collect();
-    let (all_edges, unresolved) = collect_edges_and_unresolved(&parsed_files, scope.as_ref());
+    let (mut analysis, pattern_res) =
+        analyze(&cfg, &files, &resolver_ctx, Mode::Check(baseline.as_ref()));
 
     let plugin_files: Vec<String> = match &baseline {
         Some(b) => b.changed_files.iter().cloned().collect(),
@@ -479,26 +451,27 @@ fn cmd_check(
 
     let class_inputs = load_class_inputs(repo_root, &cfg, &files)?;
     let engines_out = run_check_engines(
-        repo_root, &cfg, &files, &parsed_map, &all_edges, &parsed_files,
-        baseline.as_ref(), &plugin_ctx, &class_inputs.artifacts,
-        &class_inputs.source_mtimes, class_inputs.strict_bytecode,
+        repo_root, &cfg, &files, &analysis, pattern_res, baseline.as_ref(), &plugin_ctx, &class_inputs,
     )?;
     warnings.extend(engines_out.warnings);
     let mut raw_diags = engines_out.raw_diags;
     if mode == "all" {
         let skip_plugins = raw_diags.iter().any(|d| d.rule_id == "plugin/untrusted");
         raw_diags.extend(rule_health::collect_stale_governance_diagnostics(
-            &cfg, &files, &parsed_map, &raw_diags, &engines_out.ignores, scope.as_ref(), skip_plugins,
+            &cfg, &files, &analysis, &raw_diags, scope.as_ref(), skip_plugins,
         ));
     }
-    drop(parsed_map);
-    lang::drop_parsed_files(parsed_files);
     let (after_inline, inline_suppressed) =
-        filter_disabled_and_suppressed(&cfg, raw_diags, &engines_out.ignores, scope.as_ref());
+        filter_disabled_and_suppressed(&cfg, raw_diags, &analysis.ignores, scope.as_ref());
     if let Some(action_out) = try_run_baseline_action(repo_root, &cfg, args, &after_inline)? {
         return Ok(action_out);
     }
 
+    let unresolved = &mut analysis.unresolved;
+    if let Some(sf) = &scope {
+        unresolved.retain(|u| sf.matches_file(&u.file));
+    }
+    unresolved.sort_by(|a, b| (&a.file, a.line, &a.specifier).cmp(&(&b.file, b.line, &b.specifier)));
     let path_pred = scope.as_ref().map(|sf| move |p: &str| sf.matches_baseline_path(p));
     let stale_mode = match (mode == "all", path_pred.as_ref()) {
         (true, None) => baseline::BaselineStaleMode::FullRepo,
@@ -511,7 +484,7 @@ fn cmd_check(
         scope.as_ref(), stale_mode, unresolved.len(), warnings,
     )?;
     let exit_code = report.exit_code;
-    let rendered = output::render_check(&report, args.format, args.verbose, &unresolved);
+    let rendered = output::render_check(&report, args.format, args.verbose, unresolved);
     Ok((rendered, exit_code))
 }
 

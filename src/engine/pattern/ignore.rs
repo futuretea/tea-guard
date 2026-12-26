@@ -14,49 +14,61 @@ pub fn collect_ignores(
 ) -> (Vec<IgnoreDirective>, Vec<Diagnostic>) {
     let (mut ignores, mut errors) = (Vec::new(), Vec::new());
     for file in files {
-        let fallback;
-        let comments: &[CommentLine] = match parsed_map.get(file.rel_path.as_str()) {
-            Some(p) => &p.comments,
-            None => {
-                if is_prose_file(&file.rel_path) {
-                    continue;
-                }
-                fallback = extract_plain_comments(&file.content);
-                &fallback
+        let parsed = parsed_map.get(file.rel_path.as_str()).copied();
+        let (directives, invalid) = file_ignores(file, parsed);
+        ignores.extend(directives);
+        errors.extend(invalid);
+    }
+    (ignores, errors)
+}
+
+pub(crate) fn file_ignores(
+    file: &FileSnapshot,
+    parsed: Option<&ParsedFile>,
+) -> (Vec<IgnoreDirective>, Vec<Diagnostic>) {
+    let (mut ignores, mut errors) = (Vec::new(), Vec::new());
+    let fallback;
+    let comments: &[CommentLine] = match parsed {
+        Some(p) => &p.comments,
+        None => {
+            if is_prose_file(&file.rel_path) {
+                return (ignores, errors);
             }
+            fallback = extract_plain_comments(&file.content);
+            &fallback
+        }
+    };
+    let first_code = first_code_line(&file.content, comments);
+    let norm_file = normalize_rel_path(&file.rel_path);
+    for c in comments {
+        let Some(pos) = c.text.find(IGNORE_MARKER) else {
+            continue;
         };
-        let first_code = first_code_line(&file.content, comments);
-        let norm_file = normalize_rel_path(&file.rel_path);
-        for c in comments {
-            let Some(pos) = c.text.find(IGNORE_MARKER) else {
-                continue;
-            };
-            match parse_ignore_payload(&c.text[pos + IGNORE_MARKER.len()..]) {
-                Some((rule_id, reason)) => ignores.push(IgnoreDirective {
-                    file: norm_file.clone(),
-                    comment_line: c.line,
-                    target_line: if c.is_inline {
-                        Some(c.line)
-                    } else if c.line < first_code {
-                        None
-                    } else {
-                        Some(c.line + 1)
-                    },
-                    rule_id,
-                    reason,
-                }),
-                None => errors.push(
-                    Diagnostic::new(
-                        "meta/invalid-ignore",
-                        EngineKind::Meta,
-                        Severity::Error,
-                        &norm_file,
-                        c.line,
-                        INVALID_IGNORE_MSG,
-                    )
-                    .unsuppressible(),
-                ),
-            }
+        match parse_ignore_payload(&c.text[pos + IGNORE_MARKER.len()..]) {
+            Some((rule_id, reason)) => ignores.push(IgnoreDirective {
+                file: norm_file.clone(),
+                comment_line: c.line,
+                target_line: if c.is_inline {
+                    Some(c.line)
+                } else if c.line < first_code {
+                    None
+                } else {
+                    Some(c.line + 1)
+                },
+                rule_id,
+                reason,
+            }),
+            None => errors.push(
+                Diagnostic::new(
+                    "meta/invalid-ignore",
+                    EngineKind::Meta,
+                    Severity::Error,
+                    &norm_file,
+                    c.line,
+                    INVALID_IGNORE_MSG,
+                )
+                .unsuppressible(),
+            ),
         }
     }
     (ignores, errors)

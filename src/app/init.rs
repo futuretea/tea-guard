@@ -5,6 +5,7 @@ use crate::engine::{docs, graph};
 use crate::fs;
 use crate::lang::{self, ResolverContext};
 use crate::model::{is_test_path, normalize_rel_path, AppError, Language, RepoInitProfile};
+use rayon::prelude::*;
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
@@ -123,19 +124,20 @@ fn probe_init_parsed(repo_root: &Path, files: &[crate::model::FileSnapshot]) -> 
     else {
         return (false, 0);
     };
-    let parsed = lang::parse_all(files, &ctx);
+    let results: Vec<_> = files
+        .par_iter()
+        .filter_map(|file| {
+            let pf = lang::parse_file(file, &ctx)?;
+            let oversized = matches!(pf.language, Language::Tsx | Language::Jsx)
+                && pf.functions.iter().any(|m| m.line_count > 80 || m.cyclomatic > 15);
+            Some((pf.imports, oversized))
+        })
+        .collect();
     let mut all_edges = Vec::new();
     let mut has_oversized_tsx = false;
-    for pf in &parsed {
-        all_edges.extend(pf.imports.iter().cloned());
-        if matches!(pf.language, Language::Tsx | Language::Jsx)
-            && pf
-                .functions
-                .iter()
-                .any(|m| m.line_count > 80 || m.cyclomatic > 15)
-        {
-            has_oversized_tsx = true;
-        }
+    for (imports, oversized) in results {
+        all_edges.extend(imports);
+        has_oversized_tsx |= oversized;
     }
     let default_cfg = config::default_config();
     let existing_cycles =

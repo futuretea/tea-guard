@@ -1,13 +1,13 @@
+use super::analysis::{analyze, Mode};
 use crate::cli::{OutputFormat, TestArgs};
 use crate::config::{self, resolve_confined_rel_path, EffectiveConfig};
-use crate::engine::{class, co_change, docs, graph, openapi, pattern, size, sql, structure, sync};
+use crate::engine::{class, co_change, docs, graph, openapi, sql, structure, sync};
 use crate::fs::{self, classfiles};
-use crate::lang::{self, ParsedFile, ResolverContext};
+use crate::lang::ResolverContext;
 use crate::model::{
-    normalize_rel_path, sort_diagnostics, AppError, Diagnostic, ImportEdge, Severity,
+    normalize_rel_path, sort_diagnostics, AppError, Diagnostic, Severity,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -412,24 +412,19 @@ fn run_static_check_on_tree(
 ) -> Result<Vec<Diagnostic>, AppError> {
     let files = fs::scan_repo(tree_root, &cfg.exclude)?;
     let resolver_ctx = ResolverContext::build(tree_root, &files, &cfg.languages)?;
-    let parsed_files = lang::parse_all(&files, &resolver_ctx);
-    let parsed_map: HashMap<&str, &ParsedFile> =
-        parsed_files.iter().map(|p| (p.rel_path.as_str(), p)).collect();
-    let all_edges: Vec<ImportEdge> =
-        parsed_files.iter().flat_map(|pf| pf.imports.iter().cloned()).collect();
+    let (analysis, pattern_res) = analyze(cfg, &files, &resolver_ctx, Mode::Check(None));
     let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
     let file_paths: Vec<String> = files.iter().map(|f| f.rel_path.clone()).collect();
-    let parsed_sources: Vec<String> = parsed_map.keys().map(|k| (*k).to_string()).collect();
-    let rust_mod_edges = lang::rust::collect_declared_mod_edges(&files, &parsed_files);
+    let parsed_sources: Vec<_> = analysis.functions.keys().cloned().collect();
 
-    let mut raw_diags = Vec::new();
-    raw_diags.extend(graph::run_graph(&cfg.graph, &all_edges, None)?);
-    raw_diags.extend(graph::run_unreachable(&cfg.graph, &parsed_sources, &all_edges, &rust_mod_edges)?);
-    raw_diags.extend(size::run_size(&cfg.size, &files, &parsed_map, None)?);
+    let mut raw_diags = graph::run_graph(&cfg.graph, &analysis.imports, None)?;
+    raw_diags.extend(graph::run_unreachable(
+        &cfg.graph, &parsed_sources, &analysis.imports, &analysis.rust_mod_edges,
+    )?);
+    raw_diags.extend(analysis.run_size(&cfg.size, &files, None)?);
     let (asset_diags, asset_paths) = super::run_asset_budget_checks(tree_root, cfg, None)?;
     raw_diags.extend(asset_diags);
-    let pat = pattern::run_pattern(&cfg.pattern, &files, &parsed_map, None)?;
-    raw_diags.extend(pat.diagnostics);
+    raw_diags.extend(pattern_res?);
     raw_diags.extend(structure::run_structure(tree_root, &cfg.structure, &files)?);
     raw_diags.extend(structure::run_workspace_deps(
         &cfg.structure.workspace_deps,
@@ -446,10 +441,10 @@ fn run_static_check_on_tree(
     raw_diags.extend(super::check_primitive_entries(cfg, &files));
     raw_diags.extend(super::rule_health::collect_empty_rule_diagnostics(cfg, &file_paths, &asset_paths));
     raw_diags.extend(super::rule_health::collect_stale_governance_diagnostics(
-        cfg, &files, &parsed_map, &raw_diags, &pat.ignores, None, true,
+        cfg, &files, &analysis, &raw_diags, None, true,
     ));
 
-    let (after_inline, _) = super::filter_disabled_and_suppressed(cfg, raw_diags, &pat.ignores, None);
+    let (after_inline, _) = super::filter_disabled_and_suppressed(cfg, raw_diags, &analysis.ignores, None);
     let should_apply_baseline = cfg.baseline.path.as_deref().is_some_and(|rel| {
         target_rule.starts_with("meta/baseline-") || std::fs::symlink_metadata(tree_root.join(rel)).is_ok()
     });

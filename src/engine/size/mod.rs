@@ -75,6 +75,20 @@ pub fn run_size(
     parsed_map: &HashMap<&str, &ParsedFile>,
     baseline: Option<&DiffBaseline>,
 ) -> Result<Vec<Diagnostic>, AppError> {
+    run_with_metrics(
+        cfg,
+        files,
+        |path| parsed_map.get(path).map(|p| p.functions.as_slice()),
+        baseline,
+    )
+}
+
+pub(crate) fn run_with_metrics<'a>(
+    cfg: &SizeConfig,
+    files: &[FileSnapshot],
+    functions: impl Fn(&str) -> Option<&'a [FunctionMetric]>,
+    baseline: Option<&DiffBaseline>,
+) -> Result<Vec<Diagnostic>, AppError> {
     if !cfg.enabled {
         return Ok(Vec::new());
     }
@@ -109,9 +123,8 @@ pub fn run_size(
             limits.legacy_growth_limit,
             &mut diags,
         );
-        let parsed = parsed_map.get(rel.as_str()).or_else(|| parsed_map.get(file.rel_path.as_str())).copied();
-        if let Some(pf) = parsed {
-            check_functions(&limits, &rel, pf, baseline, &mut diags);
+        if let Some(metrics) = functions(&rel).or_else(|| functions(&file.rel_path)) {
+            check_functions(&limits, &rel, metrics, baseline, &mut diags);
         }
     }
     Ok(diags)
@@ -227,24 +240,29 @@ fn file_exceeds_relaxed_base(
     cfg: &SizeConfig,
     flags: RelaxFlags,
     file: &FileSnapshot,
-    parsed: Option<&ParsedFile>,
+    functions: &[FunctionMetric],
 ) -> bool {
     let file_growth_floor = cfg.warn_file_lines.unwrap_or(cfg.max_file_lines);
     let file_hit = (flags.file && file.line_count > cfg.max_file_lines)
         || (flags.file_growth && file.line_count > file_growth_floor)
         || (flags.warn_file && cfg.warn_file_lines.is_some_and(|w| file.line_count > w));
-    file_hit
-        || parsed.is_some_and(|pf| {
-            pf.functions
-                .iter()
-                .any(|f| func_exceeds_relaxed_base(cfg, flags, f))
-        })
+    file_hit || functions.iter().any(|f| func_exceeds_relaxed_base(cfg, flags, f))
 }
 
 pub fn collect_stale_overrides(
     cfg: &SizeConfig,
     files: &[FileSnapshot],
     parsed_map: &HashMap<&str, &ParsedFile>,
+) -> Vec<StaleOverrideEntry> {
+    stale_overrides_with_metrics(cfg, files, |path| {
+        parsed_map.get(path).map(|p| p.functions.as_slice())
+    })
+}
+
+pub(crate) fn stale_overrides_with_metrics<'a>(
+    cfg: &SizeConfig,
+    files: &[FileSnapshot],
+    functions: impl Fn(&str) -> Option<&'a [FunctionMetric]>,
 ) -> Vec<StaleOverrideEntry> {
     if !cfg.enabled || cfg.overrides.is_empty() {
         return Vec::new();
@@ -271,11 +289,8 @@ pub fn collect_stale_overrides(
             .collect();
         let needed = matched.iter().any(|f| {
             let rel = normalize_rel_path(&f.rel_path);
-            let parsed = parsed_map
-                .get(rel.as_str())
-                .or_else(|| parsed_map.get(f.rel_path.as_str()))
-                .copied();
-            file_exceeds_relaxed_base(cfg, flags, f, parsed)
+            let metrics = functions(&rel).or_else(|| functions(&f.rel_path)).unwrap_or_default();
+            file_exceeds_relaxed_base(cfg, flags, f, metrics)
         });
         if !matched.is_empty() && !needed {
             stale.push(StaleOverrideEntry {
@@ -422,11 +437,11 @@ fn ratchet_candidates<'a>(
 fn check_functions(
     limits: &EffectiveSizeLimits,
     rel: &str,
-    parsed: &ParsedFile,
+    functions: &[FunctionMetric],
     baseline: Option<&DiffBaseline>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    let candidates = ratchet_candidates(limits, rel, &parsed.functions, baseline);
+    let candidates = ratchet_candidates(limits, rel, functions, baseline);
     if candidates.is_empty() {
         return;
     }

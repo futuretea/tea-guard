@@ -6,6 +6,7 @@ mod scoped;
 mod tests;
 
 pub use ignore::collect_ignores;
+pub(crate) use ignore::file_ignores;
 
 use crate::config::{PatternConfig, PatternRule, PatternScope};
 use crate::lang::ParsedFile;
@@ -39,32 +40,38 @@ struct CompiledRule<'a> {
     matcher: CompiledMatcher,
 }
 
-pub fn run_pattern(
-    cfg: &PatternConfig,
-    files: &[FileSnapshot],
-    parsed_map: &HashMap<&str, &ParsedFile>,
-    baseline: Option<&DiffBaseline>,
-) -> Result<PatternOutput, AppError> {
-    let compiled: Vec<CompiledRule<'_>> =
-        cfg.rules.iter().map(compile_rule).collect::<Result<_, _>>()?;
-    let presets = Presets::from_list(&cfg.presets);
-    let mut diagnostics = Vec::new();
+pub(crate) struct CompiledPatterns<'a> {
+    rules: Vec<CompiledRule<'a>>,
+    presets: Presets,
+}
 
-    for file in files {
+impl<'a> CompiledPatterns<'a> {
+    pub(crate) fn compile(cfg: &'a PatternConfig) -> Result<Self, AppError> {
+        Ok(Self {
+            rules: cfg.rules.iter().map(compile_rule).collect::<Result<_, _>>()?,
+            presets: Presets::from_list(&cfg.presets),
+        })
+    }
+
+    pub(crate) fn check_file(
+        &self,
+        file: &FileSnapshot,
+        parsed: Option<&ParsedFile>,
+        baseline: Option<&DiffBaseline>,
+    ) -> Vec<Diagnostic> {
         if baseline.is_some_and(|b| {
             !b.changed_files.contains(&file.rel_path) && !b.added_files.contains(&file.rel_path)
         }) {
-            continue;
+            return Vec::new();
         }
-        let parsed = parsed_map.get(file.rel_path.as_str()).copied();
         let mut file_entries: Vec<(Diagnostic, bool)> = Vec::new();
-        if presets.any() {
+        if self.presets.any() {
             if let Some(pf) = parsed {
-                run_presets(presets, file, pf, baseline, &mut file_entries);
+                run_presets(self.presets, file, pf, baseline, &mut file_entries);
             }
         }
         let mut masked_cache: Option<String> = None;
-        for cr in &compiled {
+        for cr in &self.rules {
             if !cr.paths.is_match(&file.rel_path) || cr.exclude.is_match(&file.rel_path) {
                 continue;
             }
@@ -85,15 +92,28 @@ pub fn run_pattern(
             }
         }
         assign_fingerprints_with_diff_priority(&mut file_entries);
-        diagnostics.extend(file_entries.into_iter().filter_map(|(d, in_diff)| in_diff.then_some(d)));
+        file_entries
+            .into_iter()
+            .filter_map(|(d, in_diff)| in_diff.then_some(d))
+            .collect()
     }
+}
 
+pub fn run_pattern(
+    cfg: &PatternConfig,
+    files: &[FileSnapshot],
+    parsed_map: &HashMap<&str, &ParsedFile>,
+    baseline: Option<&DiffBaseline>,
+) -> Result<PatternOutput, AppError> {
+    let compiled = CompiledPatterns::compile(cfg)?;
+    let mut diagnostics = Vec::new();
+    for file in files {
+        let parsed = parsed_map.get(file.rel_path.as_str()).copied();
+        diagnostics.extend(compiled.check_file(file, parsed, baseline));
+    }
     let (ignores, ignore_errs) = collect_ignores(files, parsed_map);
     diagnostics.extend(ignore_errs);
-    Ok(PatternOutput {
-        diagnostics,
-        ignores,
-    })
+    Ok(PatternOutput { diagnostics, ignores })
 }
 
 pub fn collect_rule_matches(cfg: &PatternConfig, file_paths: &[String]) -> Vec<RuleMatchCount> {

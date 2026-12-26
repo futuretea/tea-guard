@@ -58,6 +58,109 @@ pattern:
 }
 
 #[test]
+fn report_keeps_entrypoints_modules_and_query_ignores_after_parsing() {
+    let repo = TempDir::new().unwrap();
+    let root = repo.path();
+    let cfg_dir = TempDir::new().unwrap();
+    fs::write(
+        root.join("tea-guard.yaml"),
+        r#"version: 1
+pattern:
+  rules:
+    - id: call
+      language: typescript
+      query: '(call_expression) @call'
+      message: Unexpected call
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("launch.go"), "package main\nfunc main() {}\n").unwrap();
+    fs::write(root.join("lib.rs"), "mod child;\n").unwrap();
+    fs::write(root.join("child.rs"), "pub const VALUE: i32 = 1;\n").unwrap();
+    fs::write(root.join("unused.rs"), "pub const UNUSED: i32 = 2;\n").unwrap();
+    fs::write(
+        root.join("live.ts"),
+        "work(); // tea-guard:ignore pattern/call -- intentional\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("stale.ts"),
+        "const s = 'work()'; // tea-guard:ignore pattern/call -- obsolete\n",
+    )
+    .unwrap();
+
+    let out = common::run_cli(root, cfg_dir.path(), &["report", "--format", "json"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["ignore_count"], 2);
+    let stale = report["stale_ignores"].as_array().unwrap();
+    assert_eq!(stale.len(), 1);
+    assert_eq!(stale[0]["file"], "stale.ts");
+    let orphans = report["orphan_files"].as_array().unwrap();
+    assert!(orphans.iter().any(|o| o["file"] == "unused.rs"));
+    assert!(!orphans.iter().any(|o| o["file"] == "launch.go" || o["file"] == "child.rs"));
+}
+
+#[cfg(unix)]
+#[test]
+fn report_matches_ignores_across_snapshots_with_the_same_normalized_path() {
+    let repo = TempDir::new().unwrap();
+    let root = repo.path();
+    let cfg_dir = TempDir::new().unwrap();
+    fs::write(
+        root.join("tea-guard.yaml"),
+        "version: 1\npattern:\n  rules:\n    - id: bad\n      paths: ['src/**']\n      regex: '^BAD$'\n      message: unexpected match\n",
+    )
+    .unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/a.ini"), "ok=1 # tea-guard:ignore pattern/bad -- intentional\n").unwrap();
+    fs::write(root.join(r"src\a.ini"), "BAD\n").unwrap();
+
+    let out = common::run_cli(root, cfg_dir.path(), &["report", "--format", "json"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["ignore_count"], 1);
+    assert_eq!(report["stale_ignores"], serde_json::json!([]));
+}
+
+#[test]
+fn invalid_query_fails_check_but_report_still_matches_other_engines() {
+    let repo = TempDir::new().unwrap();
+    let root = repo.path();
+    let cfg_dir = TempDir::new().unwrap();
+    fs::write(
+        root.join("tea-guard.yaml"),
+        r#"version: 1
+size:
+  max_file_lines: 2
+pattern:
+  rules:
+    - id: call
+      language: typescript
+      query: '(bad_node_name) @call'
+      message: Unexpected call
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("a.ts"),
+        "// tea-guard:ignore size/file-lines -- long file\nwork(); // tea-guard:ignore pattern/call -- intentional\nother();\n",
+    )
+    .unwrap();
+
+    let check = common::run_cli(root, cfg_dir.path(), &["check", "--all"]);
+    assert_eq!(check.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&check.stderr).contains("invalid tree-sitter query"));
+    let out = common::run_cli(root, cfg_dir.path(), &["report", "--format", "json"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["ignore_count"], 2);
+    let stale = report["stale_ignores"].as_array().unwrap();
+    assert_eq!(stale.len(), 1);
+    assert_eq!(stale[0]["rule_id"], "pattern/call");
+}
+
+#[test]
 fn report_excludes_lockfiles_and_config_exclude_globs_from_git_metrics() {
     let repo = common::init_git_repo();
     let cfg_dir = TempDir::new().unwrap();

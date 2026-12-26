@@ -1,10 +1,9 @@
 use super::scope::ScopeFilter;
 use crate::config::EffectiveConfig;
 use crate::engine::graph::LayerStackMatcher;
-use crate::lang::ParsedFile;
 use crate::model::{
     extract_todo_marker, has_tracking_link, is_test_path, normalize_rel_path, AppError, Diagnostic,
-    EngineKind, FileSnapshot, ImportEdge, ImportTarget, RadarInput, RadarReport, Severity,
+    EngineKind, FileSnapshot, FunctionMetric, ImportEdge, ImportTarget, RadarInput, RadarReport, Severity,
     ThermalFile, ThermalFinding, ThermalLayer, ThermalReport, ThermalSizeLimits,
 };
 use sha2::{Digest, Sha256};
@@ -255,7 +254,7 @@ pub(super) struct ThermalBuildCtx<'a> {
     pub repo_root: &'a Path,
     pub cfg: &'a EffectiveConfig,
     pub files: &'a [FileSnapshot],
-    pub parsed_map: &'a HashMap<&'a str, &'a ParsedFile>,
+    pub functions: &'a HashMap<String, Vec<FunctionMetric>>,
     pub input: &'a RadarInput,
     pub report: &'a RadarReport,
     pub diagnostics: &'a [Diagnostic],
@@ -276,7 +275,7 @@ fn build_thermal_files(
         let norm = normalize_rel_path(&f.rel_path);
         !(ctx.exclude_tests && is_test_path(&norm))
             && ctx.input.file_in_scope(&norm)
-            && ctx.parsed_map.contains_key(f.rel_path.as_str())
+            && ctx.functions.contains_key(f.rel_path.as_str())
     });
     let mut thermal_files = Vec::new();
     for f in ctx.files {
@@ -284,17 +283,17 @@ fn build_thermal_files(
         if (ctx.exclude_tests && is_test_path(&norm)) || !ctx.input.file_in_scope(&norm) {
             continue;
         }
-        let parsed = ctx.parsed_map.get(f.rel_path.as_str()).copied();
+        let functions = ctx.functions.get(f.rel_path.as_str());
         let errors = findings.errors.remove(&norm).unwrap_or_default();
         let warns = findings.warns.remove(&norm).unwrap_or_default();
-        if has_any_source && parsed.is_none() && errors.is_empty() && warns.is_empty() {
+        if has_any_source && functions.is_none() && errors.is_empty() && warns.is_empty() {
             continue;
         }
-        let max_func_lines = parsed
-            .and_then(|pf| pf.functions.iter().map(|fnm| fnm.line_count).max())
+        let max_func_lines = functions
+            .and_then(|metrics| metrics.iter().map(|fnm| fnm.line_count).max())
             .unwrap_or(0);
-        let max_cc = parsed
-            .and_then(|pf| pf.functions.iter().map(|fnm| fnm.cyclomatic).max())
+        let max_cc = functions
+            .and_then(|metrics| metrics.iter().map(|fnm| fnm.cyclomatic).max())
             .unwrap_or(0);
         let layer_index = stack.and_then(|s| {
             let n = s.layer_count();
@@ -304,7 +303,7 @@ fn build_thermal_files(
             path: norm.clone(),
             dir: parent_dir(&norm),
             layer_index,
-            is_source: parsed.is_some(),
+            is_source: functions.is_some(),
             is_test: is_test_path(&norm),
             loc: f.line_count,
             max_func_lines,

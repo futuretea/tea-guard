@@ -1,3 +1,4 @@
+use super::analysis::{analyze, Analysis, Mode};
 use super::baseline;
 use super::report_html;
 use super::scope::ScopeFilter;
@@ -5,14 +6,13 @@ use crate::cli::{ReportArgs, ReportFormat};
 use crate::config::{self, EffectiveConfig};
 use crate::engine::{class, co_change, docs, graph, openapi, pattern, radar, size, sql, structure, sync};
 use crate::fs::{self, classfiles, git};
-use crate::lang::{self, ParsedFile, ResolverContext};
+use crate::lang::ResolverContext;
 use crate::model::{
-    ignore_matches_diag, is_test_path, normalize_rel_path, AppError, BaselineSummary, CommentLine,
-    Diagnostic, IgnoreDirective, ImportEdge, Language, RadarInput, RuleMatchCount, SourceFileMeta,
-    StaleIgnoreEntry, UnresolvedImport,
+    ignore_matches_diag, is_test_path, normalize_rel_path, AppError, BaselineSummary, Diagnostic,
+    IgnoreDirective, ImportEdge, RadarInput, RuleMatchCount, StaleIgnoreEntry,
 };
 use crate::output;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(super) fn collect_all_rule_matches(
@@ -48,35 +48,15 @@ pub(super) fn cmd_report(
     let cfg = config::load_config(repo_root, explicit_config)?;
     let files = fs::scan_repo(repo_root, &cfg.exclude)?;
     let resolver_ctx = ResolverContext::build(repo_root, &files, &cfg.languages)?;
-    let parsed_files = lang::parse_all(&files, &resolver_ctx);
-    let parsed_map: HashMap<&str, &ParsedFile> = parsed_files
-        .iter()
-        .map(|p| (p.rel_path.as_str(), p))
-        .collect();
-
-    let input = build_radar_input(
-        repo_root,
-        &cfg,
-        &files,
-        &parsed_files,
-        &parsed_map,
-        scope.as_ref(),
-        args,
-    )?;
+    let (mut analysis, pattern_res) = analyze(&cfg, &files, &resolver_ctx, Mode::Report(args.format));
+    let mut input = build_radar_input(repo_root, &cfg, &files, &mut analysis, scope.as_ref(), args)?;
     let raw_static_diags = if !input.ignores.is_empty() || args.format == ReportFormat::Html {
-        let rust_mod_edges = lang::rust::collect_declared_mod_edges(&files, &parsed_files);
         collect_static_report_diagnostics(
-            repo_root,
-            &cfg,
-            &files,
-            &parsed_map,
-            &input.import_edges,
-            &rust_mod_edges,
+            repo_root, &cfg, &files, &analysis, &input.import_edges, pattern_res,
         )?
     } else {
         Vec::new()
     };
-    let mut input = input;
     input.stale_ignores = collect_stale_ignores(&cfg, &raw_static_diags, &input.ignores, true);
 
     // Report mode is strictly read-only: never invokes engine::plugin and always exits 0 when config is valid
@@ -89,7 +69,7 @@ pub(super) fn cmd_report(
             repo_root,
             cfg: &cfg,
             files: &files,
-            parsed_map: &parsed_map,
+            functions: &analysis.functions,
             input: &input,
             report: &report,
             diagnostics: &active_diags,
@@ -100,8 +80,6 @@ pub(super) fn cmd_report(
     } else {
         output::render_radar(&report, args.format, args.verbose)
     };
-    drop(parsed_map);
-    lang::drop_parsed_files(parsed_files);
     let final_out =
         report_html::deliver_report_output(repo_root, rendered, args.output.as_deref(), args.open)?;
     Ok((final_out, 0))
@@ -111,8 +89,7 @@ fn build_radar_input(
     repo_root: &Path,
     cfg: &EffectiveConfig,
     files: &[crate::model::FileSnapshot],
-    parsed_files: &[ParsedFile],
-    parsed_map: &HashMap<&str, &ParsedFile>,
+    analysis: &mut Analysis,
     scope: Option<&ScopeFilter>,
     args: &ReportArgs,
 ) -> Result<RadarInput, AppError> {
@@ -122,11 +99,24 @@ fn build_radar_input(
         .filter(|f| !args.exclude_tests || !is_test_path(&f.rel_path))
         .map(|f| (f.rel_path.clone(), f.line_count))
         .collect();
-    let file_comments: BTreeMap<String, Vec<CommentLine>> = parsed_files
-        .iter()
-        .filter(|pf| !args.exclude_tests || !is_test_path(&pf.rel_path))
-        .map(|pf| (pf.rel_path.clone(), pf.comments.clone()))
-        .collect();
+    let mut file_comments = BTreeMap::new();
+    let mut source_files = Vec::new();
+    let mut go_main_files = BTreeSet::new();
+    let mut entrypoint_files = BTreeSet::new();
+    for source in analysis.report_sources.drain(..) {
+        let path = &source.meta.file;
+        if !args.exclude_tests || !is_test_path(path) {
+            file_comments.insert(path.clone(), source.comments);
+        }
+        if source.entrypoint {
+            if source.meta.language == "go" {
+                go_main_files.insert(normalize_rel_path(path));
+            } else {
+                entrypoint_files.insert(normalize_rel_path(path));
+            }
+        }
+        source_files.push(source.meta);
+    }
     let (scope_files, scope_dirs) = build_scope_masks(scope, &file_paths);
     let mut extra_warnings = Vec::new();
     let baseline_summary =
@@ -140,22 +130,19 @@ fn build_radar_input(
             rule_matches.extend(size::collect_asset_rule_matches(&cfg.size, &asset_paths));
         }
     }
-    let (ignores, _invalid_ignore_diags) = pattern::collect_ignores(files, parsed_map);
-    let (unresolved, all_edges, source_files, go_main_files, entrypoint_files) =
-        collect_parsed_radar_data(files, parsed_files);
-    let rust_mod_targets = lang::rust::collect_declared_mod_files(files, parsed_files);
-    let mut stale_overrides = size::collect_stale_overrides(&cfg.size, files, parsed_map);
+    let rust_mod_targets = analysis.rust_mod_edges.iter().map(|(_, to)| to.clone()).collect();
+    let mut stale_overrides = analysis.stale_overrides(&cfg.size, files);
     stale_overrides.extend(structure::collect_stale_overrides(&cfg.structure, files));
     let git_history =
         load_filtered_git_history(repo_root, cfg, args.exclude_tests, &mut extra_warnings)?;
     Ok(RadarInput {
         file_lines,
         rule_matches,
-        ignores,
-        unresolved_imports: unresolved,
+        ignores: std::mem::take(&mut analysis.ignores),
+        unresolved_imports: std::mem::take(&mut analysis.unresolved),
         git_history,
         source_files,
-        import_edges: all_edges,
+        import_edges: std::mem::take(&mut analysis.imports),
         rust_mod_targets,
         go_main_files,
         entrypoint_files,
@@ -264,72 +251,6 @@ fn load_report_baseline_summary(
     }
 }
 
-type ParsedRadarData = (
-    Vec<UnresolvedImport>,
-    Vec<ImportEdge>,
-    Vec<SourceFileMeta>,
-    BTreeSet<String>,
-    BTreeSet<String>,
-);
-
-fn collect_parsed_radar_data(
-    files: &[crate::model::FileSnapshot],
-    parsed_files: &[ParsedFile],
-) -> ParsedRadarData {
-    let mut unresolved = Vec::new();
-    let mut all_edges = Vec::new();
-    let mut source_files = Vec::new();
-    let mut go_main_files = BTreeSet::new();
-    let mut entrypoint_files = BTreeSet::new();
-    let content_map: HashMap<&str, (&str, usize)> = files
-        .iter()
-        .map(|f| (f.rel_path.as_str(), (f.content.as_str(), f.line_count)))
-        .collect();
-    for pf in parsed_files {
-        unresolved.extend(pf.unresolved_imports.iter().cloned());
-        all_edges.extend(pf.imports.iter().cloned());
-        if let Some(&(src, loc)) = content_map.get(pf.rel_path.as_str()) {
-            source_files.push(SourceFileMeta {
-                file: pf.rel_path.clone(),
-                loc,
-                language: pf.language.canonical_family().to_string(),
-            });
-            let norm = normalize_rel_path(&pf.rel_path);
-            let root = pf.tree.root_node();
-            match pf.language {
-                Language::Go if lang::go::is_package_main(root, src) => {
-                    go_main_files.insert(norm);
-                }
-                Language::Java if lang::java::has_main_method(root, src) => {
-                    entrypoint_files.insert(norm);
-                }
-                Language::Kotlin if pf.functions.iter().any(|f| f.name == "main") => {
-                    entrypoint_files.insert(norm);
-                }
-                Language::Scala
-                    if pf.functions.iter().any(|f| f.name == "main")
-                        || lang::jvm::scala::extends_app(src) =>
-                {
-                    entrypoint_files.insert(norm);
-                }
-                Language::Swift if lang::swift::has_main_attribute(src) => {
-                    entrypoint_files.insert(norm);
-                }
-                Language::CSharp if lang::csharp::has_entrypoint(root, src) => {
-                    entrypoint_files.insert(norm);
-                }
-                Language::C | Language::Cpp
-                    if pf.functions.iter().any(|f| f.name == "main") =>
-                {
-                    entrypoint_files.insert(norm);
-                }
-                _ => {}
-            }
-        }
-    }
-    (unresolved, all_edges, source_files, go_main_files, entrypoint_files)
-}
-
 fn is_active_exempt_ignore(cfg: &EffectiveConfig, rule_id: &str, skip_plugins: bool) -> bool {
     if skip_plugins {
         if let Some(pid) = rule_id.strip_prefix("plugin/") {
@@ -355,19 +276,19 @@ fn collect_static_report_diagnostics(
     repo_root: &Path,
     cfg: &EffectiveConfig,
     files: &[crate::model::FileSnapshot],
-    parsed_map: &HashMap<&str, &ParsedFile>,
+    analysis: &Analysis,
     all_edges: &[ImportEdge],
-    rust_mod_edges: &[(String, String)],
+    pattern_res: Result<Vec<Diagnostic>, AppError>,
 ) -> Result<Vec<Diagnostic>, AppError> {
     let mut raw_diags = Vec::new();
-    let parsed_sources: Vec<String> = parsed_map.keys().map(|k| (*k).to_string()).collect();
+    let parsed_sources: Vec<_> = analysis.functions.keys().cloned().collect();
     if let Ok(d) = graph::run_graph(&cfg.graph, all_edges, None) {
         raw_diags.extend(d);
     }
-    if let Ok(d) = graph::run_unreachable(&cfg.graph, &parsed_sources, all_edges, rust_mod_edges) {
+    if let Ok(d) = graph::run_unreachable(&cfg.graph, &parsed_sources, all_edges, &analysis.rust_mod_edges) {
         raw_diags.extend(d);
     }
-    if let Ok(d) = size::run_size(&cfg.size, files, parsed_map, None) {
+    if let Ok(d) = analysis.run_size(&cfg.size, files, None) {
         raw_diags.extend(d);
     }
     if cfg.size.enabled && !cfg.size.asset_budgets.is_empty() {
@@ -382,8 +303,8 @@ fn collect_static_report_diagnostics(
             }
         }
     }
-    if let Ok(out) = pattern::run_pattern(&cfg.pattern, files, parsed_map, None) {
-        raw_diags.extend(out.diagnostics);
+    if let Ok(diagnostics) = pattern_res {
+        raw_diags.extend(diagnostics);
     }
     let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
     collect_static_contract_diags(repo_root, cfg, files, config_file, &mut raw_diags)?;

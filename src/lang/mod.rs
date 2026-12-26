@@ -134,11 +134,6 @@ pub fn parse_all(files: &[FileSnapshot], ctx: &ResolverContext) -> Vec<ParsedFil
     parsed
 }
 
-/// Free independent syntax trees in parallel instead of tearing down a large repository serially.
-pub(crate) fn drop_parsed_files(files: Vec<ParsedFile>) {
-    files.into_par_iter().for_each(drop);
-}
-
 type ExtractFn = fn(tree_sitter::Node<'_>, &str) -> Vec<FunctionMetric>;
 
 const EXTRACT_FN_TABLE: &[(Language, ExtractFn)] = &[

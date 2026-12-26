@@ -443,17 +443,22 @@ pub fn collect_declared_mod_edges(
         let Some(&src) = content_map.get(pf.rel_path.as_str()) else {
             continue;
         };
-        let norm = normalize_rel_path(&pf.rel_path);
-        let base_dir = rust_mod_base_dir(&norm);
-        let mut targets = BTreeSet::new();
-        collect_mod_items(pf.tree.root_node(), src, &base_dir, &scanned, &mut targets);
-        for target in targets {
-            if target != norm {
-                edges.push((norm.clone(), target));
-            }
-        }
+        edges.extend(declared_mod_edges(pf, src, &scanned));
     }
     edges
+}
+
+pub(crate) fn declared_mod_edges(
+    pf: &ParsedFile,
+    src: &str,
+    scanned: &HashSet<String>,
+) -> Vec<(String, String)> {
+    let norm = normalize_rel_path(&pf.rel_path);
+    let base_dir = rust_mod_base_dir(&norm);
+    let mut targets = BTreeSet::new();
+    collect_mod_items(pf.tree.root_node(), src, &base_dir, scanned, &mut targets);
+    targets.remove(&norm);
+    targets.into_iter().map(|target| (norm.clone(), target)).collect()
 }
 
 /// Collect Rust source files declared via external `mod <ident>;` items (non-`#[cfg(test)]`).

@@ -1,9 +1,10 @@
+use super::analysis::{analyze, Mode};
 use super::baseline::BaselineStaleMode;
 use crate::cli::CheckArgs;
 use crate::config;
-use crate::engine::{docs, pattern, size};
+use crate::engine::{docs, size};
 use crate::fs::{self, git};
-use crate::lang::{self, ParsedFile, ResolverContext};
+use crate::lang::ResolverContext;
 use crate::model::{normalize_rel_path, AppError, DiffBaseline, FileSnapshot};
 use crate::output;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -266,14 +267,8 @@ pub(super) fn cmd_check_files(
         resolve_files_diff_baseline(repo_root, args, &files, &cfg.exclude, &mut warnings)?;
 
     let resolver_ctx = ResolverContext::default();
-    let parsed_files = lang::parse_all(&files, &resolver_ctx);
-    let parsed_map: HashMap<&str, &ParsedFile> = parsed_files
-        .iter()
-        .map(|p| (p.rel_path.as_str(), p))
-        .collect();
-
-    let mut raw_diags = Vec::new();
-    raw_diags.extend(size::run_size(&cfg.size, &files, &parsed_map, baseline.as_ref())?);
+    let (analysis, pattern_res) = analyze(&cfg, &files, &resolver_ctx, Mode::Files(baseline.as_ref()));
+    let mut raw_diags = analysis.run_size(&cfg.size, &files, baseline.as_ref())?;
     if has_asset_budgets {
         let base_ref = baseline.as_ref().map(|b| b.base_ref.as_str());
         let assets = fs::assets::scan_target_asset_files(
@@ -284,13 +279,12 @@ pub(super) fn cmd_check_files(
         )?;
         raw_diags.extend(size::run_asset_budgets(&cfg.size, &assets, baseline.is_some())?);
     }
-    let pat_out = pattern::run_pattern(&cfg.pattern, &files, &parsed_map, baseline.as_ref())?;
-    raw_diags.extend(pat_out.diagnostics);
+    raw_diags.extend(pattern_res?);
     raw_diags.extend(docs::run_docs(repo_root, &cfg.docs, &files)?);
     warnings.push(FAST_FILES_WARNING.to_string());
 
     let (after_inline, inline_suppressed) =
-        super::filter_disabled_and_suppressed(&cfg, raw_diags, &pat_out.ignores, None);
+        super::filter_disabled_and_suppressed(&cfg, raw_diags, &analysis.ignores, None);
     let report = super::finalize_check_report(
         repo_root,
         &cfg,

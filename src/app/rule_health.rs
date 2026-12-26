@@ -1,9 +1,9 @@
+use super::analysis::Analysis;
 use super::scope::ScopeFilter;
 use crate::config::{EffectiveConfig, EmptyRuleAction};
-use crate::engine::{size, structure};
-use crate::lang::ParsedFile;
-use crate::model::{Diagnostic, EngineKind, FileSnapshot, IgnoreDirective, Severity};
-use std::collections::{BTreeMap, HashMap};
+use crate::engine::structure;
+use crate::model::{Diagnostic, EngineKind, FileSnapshot, Severity};
+use std::collections::BTreeMap;
 
 fn action_to_severity(action: EmptyRuleAction) -> Option<Severity> {
     match action {
@@ -15,19 +15,17 @@ fn action_to_severity(action: EmptyRuleAction) -> Option<Severity> {
 
 /// Emit `meta/stale-ignore` and `meta/stale-override` diagnostics in full-repository checks
 /// (`mode == "all"` or `tea-guard test`) when opted in via `governance.on_stale_*`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_stale_governance_diagnostics(
     cfg: &EffectiveConfig,
     files: &[FileSnapshot],
-    parsed_map: &HashMap<&str, &ParsedFile>,
+    analysis: &Analysis,
     raw_diags: &[Diagnostic],
-    ignores: &[IgnoreDirective],
     scope: Option<&ScopeFilter>,
     skip_plugins: bool,
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     if let Some(sev) = action_to_severity(cfg.governance.on_stale_ignore) {
-        let stale = super::report::collect_stale_ignores(cfg, raw_diags, ignores, skip_plugins);
+        let stale = super::report::collect_stale_ignores(cfg, raw_diags, &analysis.ignores, skip_plugins);
         for entry in stale {
             if scope.is_some_and(|sf| !sf.matches_file(&entry.file)) {
                 continue;
@@ -59,7 +57,7 @@ pub(super) fn collect_stale_governance_diagnostics(
     }
     if let Some(sev) = action_to_severity(cfg.governance.on_stale_override) {
         let config_file = cfg.config_path.as_deref().unwrap_or("tea-guard.yaml");
-        let mut stale = size::collect_stale_overrides(&cfg.size, files, parsed_map);
+        let mut stale = analysis.stale_overrides(&cfg.size, files);
         stale.extend(structure::collect_stale_overrides(&cfg.structure, files));
         for entry in stale {
             if scope.is_some_and(|sf| !override_target_in_scope(&entry.target, sf, files)) {
