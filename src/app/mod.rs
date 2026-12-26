@@ -491,6 +491,8 @@ fn cmd_check(
             &cfg, &files, &parsed_map, &raw_diags, &engines_out.ignores, scope.as_ref(), skip_plugins,
         ));
     }
+    drop(parsed_map);
+    lang::drop_parsed_files(parsed_files);
     let (after_inline, inline_suppressed) =
         filter_disabled_and_suppressed(&cfg, raw_diags, &engines_out.ignores, scope.as_ref());
     if let Some(action_out) = try_run_baseline_action(repo_root, &cfg, args, &after_inline)? {

@@ -100,6 +100,8 @@ pub(super) fn cmd_report(
     } else {
         output::render_radar(&report, args.format, args.verbose)
     };
+    drop(parsed_map);
+    lang::drop_parsed_files(parsed_files);
     let final_out =
         report_html::deliver_report_output(repo_root, rendered, args.output.as_deref(), args.open)?;
     Ok((final_out, 0))

@@ -163,6 +163,8 @@ pattern:
 
     let app_file = files.iter().find(|f| f["path"] == "src/app/main.ts").unwrap();
     assert_eq!(app_file["layer_index"], 0);
+    assert_eq!(app_file["max_func_lines"], 1);
+    assert_eq!(app_file["max_cc"], 1);
     assert!(app_file["errors"]
         .as_array()
         .unwrap()
