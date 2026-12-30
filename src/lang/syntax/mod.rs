@@ -1,6 +1,8 @@
+mod clones;
 mod tsconfig;
 mod workspace;
 
+pub use clones::extract_clone_fragments;
 pub(crate) use tsconfig::TsResolverConfig;
 
 use crate::model::{CommentLine, FunctionMetric, ImportEdge, Language, UnresolvedImport};

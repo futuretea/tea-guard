@@ -73,6 +73,8 @@ pub struct NoCyclesRule {
     pub exclude: Vec<String>,
     #[serde(default)]
     pub granularity: CycleGranularity,
+    #[serde(default)]
+    pub ignore_type_only: bool,
     #[serde(skip)]
     pub from_default: bool,
 }
@@ -303,6 +305,8 @@ pub(crate) struct RawStructureConfig {
     pub(crate) overrides: Vec<StructureDirOverride>,
     #[serde(default)]
     pub(crate) workspace_deps: Option<RawWorkspaceDepsConfig>,
+    #[serde(default)]
+    pub(crate) package_hardening: Option<super::hardening::RawPackageHardeningConfig>,
 }
 
 pub(crate) fn resolve_structure(raw: RawStructureConfig) -> StructureConfig {
@@ -325,6 +329,7 @@ pub(crate) fn resolve_structure(raw: RawStructureConfig) -> StructureConfig {
             allowlist: wd.allowlist,
             severity: wd.severity.unwrap_or(Severity::Error),
         },
+        package_hardening: super::hardening::resolve_package_hardening(raw.package_hardening),
     }
 }
 
@@ -351,6 +356,8 @@ pub struct StructureConfig {
     pub overrides: Vec<StructureDirOverride>,
     #[serde(default)]
     pub workspace_deps: WorkspaceDepsConfig,
+    #[serde(default)]
+    pub package_hardening: super::PackageHardeningConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,9 @@
 pub mod assets;
 pub mod classfiles;
 pub mod git;
+mod gitattributes;
+
+pub use gitattributes::GitAttributes;
 
 use crate::model::{normalize_rel_path, AppError, FileSnapshot};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -82,7 +85,7 @@ fn is_builtin_excluded_path(rel_path: &str) -> bool {
     false
 }
 
-fn is_builtin_minified_path(rel_path: &str) -> bool {
+pub(crate) fn is_builtin_minified_path(rel_path: &str) -> bool {
     rel_path.rsplit('/').next().is_some_and(|file_name| {
         let lower = file_name.to_ascii_lowercase();
         BUILTIN_EXCLUDED_MINIFIED_SUFFIXES
@@ -99,6 +102,7 @@ pub fn scan_repo(
     extra_excludes: &[String],
 ) -> Result<Vec<FileSnapshot>, AppError> {
     let excluder = PathExcluder::new(extra_excludes)?;
+    let mut git_attrs = GitAttributes::load_for_repo(repo_root);
     let mut walker_builder = WalkBuilder::new(repo_root);
     walker_builder
         .hidden(false)
@@ -118,10 +122,19 @@ pub fn scan_repo(
             Ok(e) => e,
             Err(_) => continue,
         };
+        let abs_path = entry.path();
+        if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+            if let Ok(r) = abs_path.strip_prefix(repo_root) {
+                let rel_dir = normalize_rel_path(&r.to_string_lossy());
+                if !rel_dir.is_empty() {
+                    git_attrs.load_dir_if_present(repo_root, &rel_dir);
+                }
+            }
+            continue;
+        }
         if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
             continue;
         }
-        let abs_path = entry.path();
         let rel = match abs_path.strip_prefix(repo_root) {
             Ok(r) => normalize_rel_path(&r.to_string_lossy()),
             Err(_) => continue,
@@ -131,6 +144,7 @@ pub fn scan_repo(
         }
         candidates.push((rel, abs_path.to_path_buf()));
     }
+    candidates.retain(|(rel, _)| !git_attrs.is_generated_or_vendored(rel));
 
     let mut snapshots: Vec<FileSnapshot> = candidates
         .into_par_iter()

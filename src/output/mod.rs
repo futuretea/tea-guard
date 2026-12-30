@@ -1,13 +1,37 @@
 mod ci;
 mod radar;
+mod rules;
 mod thermal;
 
 pub use radar::render_radar;
+pub use rules::render_rules;
 pub use thermal::render_radar_html;
 
 use crate::cli::CheckOutputFormat;
-use crate::model::{CheckReport, Severity, UnresolvedImport};
+use crate::model::{AppError, CheckReport, Severity, UnresolvedImport};
+use serde_json::json;
 use std::fmt::Write;
+
+pub fn render_json_error(err: &AppError) -> String {
+    let kind = match err {
+        AppError::Config(_) => "config",
+        AppError::Git(_) => "git",
+        AppError::PluginRuntime(_) => "plugin-runtime",
+        AppError::Io(_) => "io",
+    };
+    let doc = json!({
+        "schema_version": 1,
+        "ok": false,
+        "error": {
+            "kind": kind,
+            "message": err.to_string()
+        },
+        "exit_code": 2
+    });
+    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| {
+        "{\"schema_version\":1,\"ok\":false,\"error\":{\"kind\":\"io\",\"message\":\"internal error\"},\"exit_code\":2}".to_string()
+    })
+}
 
 pub fn render_check(
     report: &CheckReport,
@@ -24,6 +48,44 @@ pub fn render_check(
         CheckOutputFormat::Github => ci::render_check_github(report),
         CheckOutputFormat::Sarif => ci::render_check_sarif(report),
     }
+}
+
+fn write_agent_summary(out: &mut String, report: &CheckReport) {
+    let errors = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    let warns = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warn)
+        .count();
+    let scope_suffix = if report.scope.is_empty() {
+        String::new()
+    } else {
+        format!(" scope={}", report.scope.join(","))
+    };
+    let incomplete_suffix = if report.complete {
+        String::new()
+    } else if report.skipped_engines.is_empty() {
+        " complete=false".to_string()
+    } else {
+        format!(" complete=false skipped={}", report.skipped_engines.join(","))
+    };
+    let _ = writeln!(
+        out,
+        "SUMMARY mode={} scanned={} errors={} warnings={} suppressed={} unresolved={} exit={}{}{}",
+        report.mode,
+        report.scanned_files,
+        errors,
+        warns,
+        report.suppressed_count,
+        report.unresolved_import_count,
+        report.exit_code,
+        scope_suffix,
+        incomplete_suffix
+    );
 }
 
 fn render_check_agent(
@@ -57,7 +119,7 @@ fn render_check_agent(
             let _ = writeln!(out, "  fingerprint: {}", d.fingerprint);
         }
     }
-    if verbose && !unresolved.is_empty() {
+    if verbose {
         for u in unresolved {
             let _ = writeln!(
                 out,
@@ -66,33 +128,7 @@ fn render_check_agent(
             );
         }
     }
-    let errors = report
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .count();
-    let warns = report
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Warn)
-        .count();
-    let scope_suffix = if report.scope.is_empty() {
-        String::new()
-    } else {
-        format!(" scope={}", report.scope.join(","))
-    };
-    let _ = writeln!(
-        out,
-        "SUMMARY mode={} scanned={} errors={} warnings={} suppressed={} unresolved={} exit={}{}",
-        report.mode,
-        report.scanned_files,
-        errors,
-        warns,
-        report.suppressed_count,
-        report.unresolved_import_count,
-        report.exit_code,
-        scope_suffix
-    );
+    write_agent_summary(&mut out, report);
     out
 }
 

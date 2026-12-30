@@ -1,7 +1,7 @@
 use super::analysis::{analyze, Mode};
 use crate::cli::{OutputFormat, TestArgs};
 use crate::config::{self, resolve_confined_rel_path, EffectiveConfig};
-use crate::engine::{class, co_change, docs, graph, openapi, sql, structure, sync};
+use crate::engine::{class, clones, co_change, docs, graph, openapi, sql, structure, sync};
 use crate::fs::{self, classfiles};
 use crate::lang::ResolverContext;
 use crate::model::{
@@ -422,7 +422,12 @@ fn run_static_check_on_tree(
         &cfg.graph, &parsed_sources, &analysis.imports, &analysis.rust_mod_edges,
     )?);
     raw_diags.extend(analysis.run_size(&cfg.size, &files, None)?);
-    let (asset_diags, asset_paths) = super::run_asset_budget_checks(tree_root, cfg, None)?;
+    raw_diags.extend(clones::run_clones(
+        &cfg.clones,
+        &analysis.clone_fragments,
+        None,
+    )?);
+    let (asset_diags, asset_paths) = super::run_asset_budget_checks(tree_root, cfg, None, false)?;
     raw_diags.extend(asset_diags);
     raw_diags.extend(pattern_res?);
     raw_diags.extend(structure::run_structure(tree_root, &cfg.structure, &files)?);
@@ -431,6 +436,12 @@ fn run_static_check_on_tree(
         &files,
         config_file,
     )?);
+    raw_diags.extend(structure::run_package_hardening(
+        tree_root,
+        &cfg.structure.package_hardening,
+        &files,
+        config_file,
+    ));
     raw_diags.extend(docs::run_docs(tree_root, &cfg.docs, &files)?);
     raw_diags.extend(docs::run_coverage(&cfg.docs, &files, None, config_file)?);
     raw_diags.extend(co_change::run_co_change(&cfg.co_change, &files, None)?);

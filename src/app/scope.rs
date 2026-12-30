@@ -138,21 +138,31 @@ impl ScopeFilter {
         self.matches_file(path) || self.matches_dir(path)
     }
 
+    fn matches_structure_diagnostic(&self, diag: &Diagnostic) -> bool {
+        if diag.rule_id == "structure/forbid-path" {
+            self.matches_file(&diag.file) || self.matches_dir(&diag.file)
+        } else if diag.rule_id.starts_with("structure/frozen-path/")
+            || diag.rule_id.starts_with("structure/pnpm-")
+            || matches!(
+                diag.rule_id.as_str(),
+                "structure/exotic-dependency" | "structure/package-hardening-stale-allowlist"
+            )
+        {
+            self.matches_file(&diag.file)
+        } else if diag.rule_id.starts_with("structure/workspace-dep-") {
+            self.matches_file(&diag.file)
+                || diag.related_files.iter().any(|r| self.matches_file(r))
+        } else {
+            self.matches_dir(&diag.file)
+        }
+    }
+
     pub fn matches_diagnostic(&self, diag: &Diagnostic) -> bool {
         if super::is_unsuppressible(diag) {
             return true;
         }
         if diag.engine == EngineKind::Structure {
-            return if diag.rule_id == "structure/forbid-path" {
-                self.matches_file(&diag.file) || self.matches_dir(&diag.file)
-            } else if diag.rule_id.starts_with("structure/frozen-path/") {
-                self.matches_file(&diag.file)
-            } else if diag.rule_id.starts_with("structure/workspace-dep-") {
-                self.matches_file(&diag.file)
-                    || diag.related_files.iter().any(|r| self.matches_file(r))
-            } else {
-                self.matches_dir(&diag.file)
-            };
+            return self.matches_structure_diagnostic(diag);
         }
         if diag.rule_id == "meta/baseline-stale" {
             return diag

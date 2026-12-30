@@ -154,6 +154,38 @@ pub struct RevertHotspotEntry {
     pub recent_reverts: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneFragment {
+    pub file: String,
+    pub language: String,
+    pub root_id: usize,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub node_count: usize,
+    pub line_count: usize,
+    pub hash: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneOccurrence {
+    pub file: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneGroup {
+    pub hash: String,
+    pub language: String,
+    pub node_count: usize,
+    pub line_count: usize,
+    pub occurrences: Vec<CloneOccurrence>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaselineSummary {
     pub path: String,
@@ -180,6 +212,7 @@ pub struct RadarInput {
     pub scope_files: Option<BTreeSet<String>>,
     pub scope_dirs: Option<BTreeSet<String>>,
     pub extra_bucket_names: Vec<String>,
+    pub clone_groups: Vec<CloneGroup>,
     pub baseline_summary: Option<BaselineSummary>,
     pub extra_warnings: Vec<String>,
 }
@@ -213,6 +246,8 @@ pub struct RadarReport {
     pub hidden_co_changes: Vec<HiddenCoChangeEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revert_hotspots: Vec<RevertHotspotEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clones: Vec<CloneGroup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structure_summary: Option<StructureSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

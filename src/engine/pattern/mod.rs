@@ -5,7 +5,7 @@ mod scoped;
 #[cfg(test)]
 mod tests;
 
-pub use ignore::collect_ignores;
+pub use ignore::{collect_ignores, find_near_miss_hint};
 pub(crate) use ignore::file_ignores;
 
 use crate::config::{PatternConfig, PatternRule, PatternScope};

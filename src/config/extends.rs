@@ -73,6 +73,11 @@ pub(super) fn load_config_chain(
         enforce_locked_against_ancestor(ancestor, &effective)?;
     }
     effective.config_path = Some(display_path);
+    effective.config_chain_paths = state
+        .chain_bytes
+        .iter()
+        .map(|(rel, _)| rel.clone())
+        .collect();
     effective.config_digest = Some(compute_chain_digest(&state.chain_bytes));
     Ok(effective)
 }

@@ -1,10 +1,11 @@
 use super::extends::load_config_chain;
 use super::lock::{
-    check_disable_against_locked, expand_locked_docs_coverage, expand_locked_primitives,
-    expand_locked_sync,
+    check_disable_against_locked, expand_locked_docs_coverage, expand_locked_package_hardening,
+    expand_locked_primitives, expand_locked_sync,
 };
 use super::merge::{RawConfig, RawSizeConfig};
 use super::schema::class::resolve_class;
+use super::schema::clones::resolve_clones;
 use super::schema::governance::{resolve_baseline, resolve_governance};
 use super::schema::openapi::resolve_openapi;
 use super::schema::sql::resolve_sql;
@@ -12,15 +13,16 @@ use super::schema::sync::resolve_sync;
 use super::schema::{
     is_known_preset, resolve_docs, resolve_structure, validate_baseline, validate_extends,
     validate_globs, validate_governance, validate_locked, BaselineConfig, ClassConfig,
-    CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule, GovernanceConfig, GraphConfig,
+    ClonesConfig, CycleGranularity, DocsConfig, EffectiveConfig, ForbidImportRule,
+    GovernanceConfig, GraphConfig,
     LanguagesConfig, LockedConfig, NoCyclesRule, OpenApiConfig, PatternConfig, PatternRule,
     PrimitiveRule, RadarConfig, SizeConfig, SqlConfig, StructureConfig, SyncConfig,
     DEFAULT_PRESETS, OPT_IN_PRESETS,
 };
 use super::validate::{
-    validate_co_change, validate_docs, validate_graph, validate_pattern_rules, validate_plugins,
-    validate_primitives, validate_radar, validate_size, validate_sql, validate_structure,
-    validate_sync,
+    validate_clones, validate_co_change, validate_docs, validate_graph, validate_pattern_rules,
+    validate_plugins, validate_primitives, validate_radar, validate_size, validate_sql,
+    validate_structure, validate_sync,
 };
 use crate::model::AppError;
 use std::collections::{BTreeSet, HashSet};
@@ -35,6 +37,7 @@ fn default_no_cycles_rule() -> NoCyclesRule {
         paths: vec!["**/*".to_string()],
         exclude: Vec::new(),
         granularity: CycleGranularity::File,
+        ignore_type_only: false,
         from_default: true,
     }
 }
@@ -43,6 +46,7 @@ pub fn default_config() -> EffectiveConfig {
     EffectiveConfig {
         version: 1,
         config_path: None,
+        config_chain_paths: Vec::new(),
         used_defaults: true,
         extends_defaults: true,
         disabled: BTreeSet::new(),
@@ -55,6 +59,7 @@ pub fn default_config() -> EffectiveConfig {
             ..GraphConfig::default()
         },
         size: SizeConfig::default(),
+        clones: ClonesConfig::default(),
         pattern: PatternConfig {
             presets: DEFAULT_PRESETS.iter().map(|s| (*s).to_string()).collect(),
             rules: Vec::new(),
@@ -99,24 +104,23 @@ pub fn parse_config_str(
     resolve_raw_config(raw, config_path)
 }
 
+fn parse_config_version(raw: Option<u32>) -> Result<u32, AppError> {
+    match raw {
+        Some(1) => Ok(1),
+        Some(other) => Err(AppError::Config(format!(
+            "unsupported config version {other}; expected 1"
+        ))),
+        None => Err(AppError::Config(
+            "missing required field `version`; expected 1".to_string(),
+        )),
+    }
+}
+
 pub(super) fn resolve_raw_config(
     raw: RawConfig,
     config_path: Option<String>,
 ) -> Result<EffectiveConfig, AppError> {
-    let version = match raw.version {
-        Some(1) => 1,
-        Some(other) => {
-            return Err(AppError::Config(format!(
-                "unsupported config version {other}; expected 1"
-            )));
-        }
-        None => {
-            return Err(AppError::Config(
-                "missing required field `version`; expected 1".to_string(),
-            ));
-        }
-    };
-
+    let version = parse_config_version(raw.version)?;
     validate_extends(&raw.extends)?;
     let mut locked = raw.locked;
     validate_locked(&locked)?;
@@ -127,6 +131,7 @@ pub(super) fn resolve_raw_config(
     expand_locked_docs_coverage(&mut locked, &docs.coverage);
     let sync = resolve_sync(raw.sync.unwrap_or_default());
     expand_locked_sync(&mut locked, &sync);
+    expand_locked_package_hardening(&mut locked);
 
     let extends_defaults = raw.extends_defaults.unwrap_or(true);
     let disabled: BTreeSet<String> = raw.disable.into_iter().collect();
@@ -148,11 +153,10 @@ pub(super) fn resolve_raw_config(
     let sql = resolve_sql(raw.sql.unwrap_or_default());
     validate_sql(&sql)?;
     let class = resolve_class(raw.class.unwrap_or_default())?;
-    let baseline = resolve_baseline(raw.baseline.unwrap_or_default());
-    let governance = resolve_governance(raw.governance.unwrap_or_default());
     let mut effective = EffectiveConfig {
         version,
-        config_path,
+        config_path: config_path.clone(),
+        config_chain_paths: config_path.into_iter().collect(),
         used_defaults: false,
         extends_defaults,
         disabled,
@@ -162,6 +166,7 @@ pub(super) fn resolve_raw_config(
         primitives,
         graph,
         size,
+        clones: resolve_clones(raw.clones.unwrap_or_default()),
         pattern,
         structure: resolve_structure(raw.structure.unwrap_or_default()),
         docs,
@@ -171,8 +176,8 @@ pub(super) fn resolve_raw_config(
         sql,
         class,
         radar: raw.radar.unwrap_or_default(),
-        baseline,
-        governance,
+        baseline: resolve_baseline(raw.baseline.unwrap_or_default()),
+        governance: resolve_governance(raw.governance.unwrap_or_default()),
         locked,
         config_digest: None,
     };
@@ -183,6 +188,7 @@ pub(super) fn resolve_raw_config(
 fn validate_effective_sections(cfg: &mut EffectiveConfig) -> Result<(), AppError> {
     validate_globs("exclude", &cfg.exclude)?;
     validate_size(&cfg.size)?;
+    validate_clones(&cfg.clones)?;
     validate_pattern_rules(&mut cfg.pattern.rules)?;
     validate_structure(&cfg.structure)?;
     validate_docs(&cfg.docs)?;

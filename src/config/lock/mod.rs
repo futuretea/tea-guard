@@ -1,7 +1,7 @@
 mod sections;
 mod sync;
 
-pub(crate) use sync::expand_locked_sync;
+pub(crate) use sync::{expand_locked_package_hardening, expand_locked_sync};
 
 use crate::config::schema::{
     is_known_preset, is_rule_locked, DocsCoverageRule, EffectiveConfig, LockedConfig, PrimitiveRule,
@@ -137,10 +137,12 @@ pub(crate) fn enforce_locked_against_ancestor(
     check_keyed_rules_lock(ancestor_eff, merged_eff, locked)?;
     check_graph_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_size_lock(ancestor_eff, merged_eff, locked)?;
+    sync::check_clones_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_sql_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_openapi_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_class_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_structure_lock(ancestor_eff, merged_eff, locked)?;
+    sync::check_package_hardening_lock(ancestor_eff, merged_eff, locked)?;
     sync::check_sync_lock(ancestor_eff, merged_eff, locked)?;
     sections::check_docs_and_meta_lock(ancestor_eff, merged_eff, locked)?;
     Ok(())

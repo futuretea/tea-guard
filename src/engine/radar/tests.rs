@@ -19,6 +19,7 @@ fn detects_fix_streak_hotspots_zombie_rules_ignores_and_unresolved() {
             file: "src/db/repo.ts".into(),
             comment_line: 10,
             target_line: Some(11),
+            header_target_line: None,
             rule_id: "size/file-lines".into(),
             reason: "generated sql".into(),
         }],

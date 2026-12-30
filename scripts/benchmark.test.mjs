@@ -102,3 +102,54 @@ test("rejects invalid counts before running a binary", () => {
     assert.equal(result.trace, "");
   }
 });
+
+test("enforces optional wall-time regression threshold when both pct and ms limits are exceeded", () => {
+  const result = run(
+    "sleep 0.08",
+    "--warmup",
+    "0",
+    "--runs",
+    "1",
+    "--max-regression-pct",
+    "10",
+    "--min-regression-ms",
+    "20"
+  );
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /wall-time regression exceeded/);
+});
+
+test("supports --synthetic-stress without requiring --repo", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "benchmark-stress-test-"));
+  try {
+    for (const side of ["old", "new"]) {
+      writeFileSync(
+        path.join(dir, `${side} bin`),
+        "#!/bin/sh\nset -eu\n[ -f tea-guard.yaml ] && [ -d .git ] || exit 2\nprintf 'ok\\n'\n",
+        { mode: 0o700 }
+      );
+    }
+    const result = spawnSync(
+      process.execPath,
+      [
+        script,
+        "--synthetic-stress",
+        "--stress-files",
+        "12",
+        "--old",
+        "old bin",
+        "--new",
+        "new bin",
+        "--warmup",
+        "0",
+        "--runs",
+        "1",
+      ],
+      { cwd: dir, encoding: "utf8", env: { ...process.env, TMPDIR: dir } }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /check --diff HEAD~1 --format json \| exit 0/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -4,7 +4,9 @@ use super::report_html;
 use super::scope::ScopeFilter;
 use crate::cli::{ReportArgs, ReportFormat};
 use crate::config::{self, EffectiveConfig};
-use crate::engine::{class, co_change, docs, graph, openapi, pattern, radar, size, sql, structure, sync};
+use crate::engine::{
+    class, clones, co_change, docs, graph, openapi, pattern, radar, size, sql, structure, sync,
+};
 use crate::fs::{self, classfiles, git};
 use crate::lang::ResolverContext;
 use crate::model::{
@@ -22,6 +24,7 @@ pub(super) fn collect_all_rule_matches(
     let mut rule_matches = Vec::new();
     rule_matches.extend(graph::collect_rule_matches(&cfg.graph, file_paths));
     rule_matches.extend(size::collect_rule_matches(&cfg.size, file_paths));
+    rule_matches.extend(clones::collect_rule_matches(&cfg.clones, file_paths));
     rule_matches.extend(pattern::collect_rule_matches(&cfg.pattern, file_paths));
     rule_matches.extend(structure::collect_rule_matches(&cfg.structure, file_paths));
     rule_matches.extend(docs::collect_rule_matches(&cfg.docs, file_paths));
@@ -135,6 +138,7 @@ fn build_radar_input(
     stale_overrides.extend(structure::collect_stale_overrides(&cfg.structure, files));
     let git_history =
         load_filtered_git_history(repo_root, cfg, args.exclude_tests, &mut extra_warnings)?;
+    let clone_groups = compute_report_clones(cfg, analysis, args.exclude_tests, scope.is_some());
     Ok(RadarInput {
         file_lines,
         rule_matches,
@@ -153,9 +157,36 @@ fn build_radar_input(
         scope_files,
         scope_dirs,
         extra_bucket_names: cfg.structure.forbid_dir_names.clone(),
+        clone_groups,
         baseline_summary,
         extra_warnings,
     })
+}
+
+fn compute_report_clones(
+    cfg: &EffectiveConfig,
+    analysis: &Analysis,
+    exclude_tests: bool,
+    scoped: bool,
+) -> Vec<crate::model::CloneGroup> {
+    if cfg.radar.top_clones == 0 {
+        return Vec::new();
+    }
+    let max_groups = if scoped {
+        usize::MAX
+    } else {
+        cfg.radar.top_clones.saturating_mul(4).max(cfg.radar.top_clones)
+    };
+    let opts = clones::CloneDetectOptions {
+        paths: &[],
+        exclude: &cfg.clones.exclude,
+        exclude_tests: exclude_tests || cfg.clones.exclude_tests,
+        min_nodes: cfg.radar.clone_min_nodes,
+        min_lines: cfg.radar.clone_min_lines,
+        min_occurrences: 2,
+        max_groups,
+    };
+    clones::detect_clone_groups(&analysis.clone_fragments, &opts).unwrap_or_default()
 }
 
 fn load_filtered_git_history(
@@ -291,6 +322,9 @@ fn collect_static_report_diagnostics(
     if let Ok(d) = analysis.run_size(&cfg.size, files, None) {
         raw_diags.extend(d);
     }
+    if let Ok(d) = clones::run_clones(&cfg.clones, &analysis.clone_fragments, None) {
+        raw_diags.extend(d);
+    }
     if cfg.size.enabled && !cfg.size.asset_budgets.is_empty() {
         if let Ok(assets) = crate::fs::assets::scan_asset_files(
             repo_root,
@@ -325,6 +359,12 @@ fn collect_static_contract_diags(
     if let Ok(d) = structure::run_workspace_deps(&cfg.structure.workspace_deps, files, config_file) {
         raw_diags.extend(d);
     }
+    raw_diags.extend(structure::run_package_hardening(
+        repo_root,
+        &cfg.structure.package_hardening,
+        files,
+        config_file,
+    ));
     if let Ok(d) = docs::run_docs(repo_root, &cfg.docs, files) {
         raw_diags.extend(d);
     }

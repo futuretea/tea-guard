@@ -16,7 +16,7 @@
 
 ## 核心保障
 
-1. **内置引擎零外部运行时**：`graph`、`structure`、`docs`、`co_change`、`openapi`、`sql`、`class`、`size`、`pattern` 与 `radar` 完全依靠内置 Tree-sitter 语法解析器、纯静态解析器（`sqlparser`、`ristretto_classfile`）与本地文件系统/Git 元数据运行。
+1. **内置引擎零外部运行时**：`graph`、`structure`、`docs`、`co_change`、`sync`、`openapi`、`sql`、`class`、`size`、`clones`、`pattern` 与 `radar` 完全依靠内置 Tree-sitter 语法解析器、纯静态解析器（`sqlparser`、`ristretto_classfile`）与本地文件系统/Git 元数据运行。
 2. **外部插件默认拒绝（fail-closed）**：`tea-guard.yaml` 中声明的外部命令绝不静默执行，必须经本地授权（`tea-guard trust`）、CI 指纹白名单（`--trust-plugin <id>=<sha256>` / `TEA_GUARD_TRUSTED_PLUGINS`）或显式全量授权（`--trust-plugins`）。
 3. **零配置开箱即用**：在没有 `tea-guard.yaml` 的任意仓库直接运行 `tea-guard check`，即自动启用内置增量体量棘轮、新增循环依赖拦截与高置信度代码/测试坏味道 preset。
 4. **静态盲区保守放行**：动态导入、未解析的内部通配导入与 Go dot-import 绝不在 `check` 中制造误报，仅在 `--verbose` 与 `report` 中如实披露（JVM 外部通配符导入仍会生成外部依赖边，避免绕过 `forbid_imports`）。
@@ -64,7 +64,7 @@ cargo install --path .
 npx skills add futuretea/tea-guard --skill tea-guard -g
 ```
 
-该 Skill 同时附带零额外运行时依赖的离线 [tea-guard.yaml 配置速查](skills/tea-guard/references/configuration.md) 与[变更复用审查指南](skills/tea-guard/references/reuse-review.md)（对照仓内封装、当前版本标准库与已声明依赖审视新增工具函数），以及 [Go](skills/tea-guard/references/go-mutation.md) 和
+该 Skill 同时附带零额外运行时依赖的离线 [tea-guard.yaml 配置速查](skills/tea-guard/references/configuration.md)、[变更复用审查指南](skills/tea-guard/references/reuse-review.md)、[Agent Stop Hook 与 pre-commit 配置模板](skills/tea-guard/references/agent-hooks.md)、[按投入产出比排序的熵债治理流程](skills/tea-guard/references/entropy-remediation.md)，以及 [Go](skills/tea-guard/references/go-mutation.md) 和
 [TypeScript + Vitest](skills/tea-guard/references/ts-mutation.md) 的可选变异测试指南与脚本。
 以上命令将 Skill 安装到目标仓库之外的用户目录。需要验证关键断言时，再按指南在已获授权的隔离环境中准备依赖。
 单独安装 CLI 不包含这些脚本，静态检查也不会执行它们。
@@ -83,6 +83,9 @@ tea-guard init
 
 # 跑只读熵体检报告（配置合法时恒定退出码 0）
 tea-guard report --format human
+
+# 查看合并继承与锁定后的生效规则清单或单条规则说明
+tea-guard rules --format human
 
 # 运行纯静态 pass/fail 规则自测样例集（需先在 .tea-guard/tests/<rule_id>/{pass,fail} 创建样例）
 tea-guard test
@@ -158,17 +161,19 @@ size:
 
 | 命令 | 说明 |
 |------|------|
-| `tea-guard check [--diff <rev\|base...> \| --all] [--scope <path\|glob>] [--files <path>...] [--write-baseline \| --prune-baseline] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | 执行规则门禁。在有提交历史的 Git 仓库中默认按 `--diff HEAD` 增量运行（支持合并基线 `--diff <base>...` / `<base>...HEAD`）；无提交历史时自动回退为 `--all` 并提示。`--scope` 保留全仓依赖图上下文并按目标路径/glob 过滤输出；`--files` 跳过全仓扫描仅跑文件局部引擎（`size`、`pattern`、`docs`），适合 Hook 快检；`--write-baseline` 与 `--prune-baseline` 强制全仓扫描，且与 `--diff`、`--scope`、`--files` 互斥（`--prune-baseline` 仅裁剪已修复/重复条目，绝不刷入新违规）。 |
+| `tea-guard check [--diff <rev\|base...> \| --all \| --staged] [--scope <path\|glob>] [--files <path>...] [--fail-on error\|warn\|none] [--warning-exit-code <3-255>] [--no-inline-ignores] [-o, --output <path>] [--write-baseline \| --prune-baseline] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | 执行规则门禁。在有提交历史的 Git 仓库中默认按 `--diff HEAD` 增量运行（支持合并基线 `--diff <base>...` / `<base>...HEAD`）；`--staged` 直接基于 Git 暂存区快照检查（忽略工作区未暂存改动并在配置存在未暂存漂移时快速中止）；`--scope` 保留全仓依赖图上下文并过滤输出；`--files` 仅跑文件局部引擎（JSON 中标记 `complete: false`）；`--fail-on` / `--warning-exit-code` 自定义 CI 退出策略；`--no-inline-ignores` 纯内存审计行内忽略；`-o/--output` 将报告直接落盘。`--write-baseline` 与 `--prune-baseline` 强制全仓扫描，且与 `--diff`、`--staged`、`--scope`、`--files`、`--no-inline-ignores` 互斥。 |
+| `tea-guard rules [--engine <name>] [--locked-only] [--include-disabled] [--explain <rule_id>] [--format human\|agent\|json]` | 列出并解释经过 `extends`、`extends_defaults` 与 preset 合并后的生效/禁用/锁定规则（只读，永不执行外部插件）。 |
 | `tea-guard test [--fixtures <dir>] [--rule <rule_id>] [--scan-repo] [--sample-limit <n>] [--format human\|agent\|json]` | 纯静态内存运行 `pass/` 与 `fail/` 规则自测样例集，验证自定义规则与基线行为是否真实生效（永不执行外部插件）。支持 `--rule` 定向跑单规则样例，以及 `--scan-repo` 统计目标规则在当前仓库的存量违规总数与样例。 |
-| `tea-guard report [--scope <path\|glob>] [--format human\|agent\|json\|html] [-o, --output <path>] [--open] [--exclude-tests] [--verbose]` | 只读熵体检雷达（高频大文件热点、目录连续 `fix` 熔断、净增排行、目录拓扑与命名混用、目录级扇入扇出与环簇、源码注释 TODO/FIXME/HACK/XXX 聚合、基线收敛统计、僵尸规则、零入度孤岛模块、失效 `ignore`、冗余放宽 `override`、豁免统计与解析盲区）。`--format html` 生成零外链单文件分层热成像体检页（可配 `--open` 一键在浏览器打开——仅支持 `--format html`，否则退出码 `2`——或用 `-o, --output <path>` 保存）。永不执行外部插件。 |
+| `tea-guard report [--scope <path\|glob>] [--format human\|agent\|json\|html] [-o, --output <path>] [--open] [--exclude-tests] [--verbose]` | 只读熵体检雷达（高频大文件热点、目录连续 `fix` 熔断、回滚热点、净增排行、跨语言 AST 结构克隆、隐性协同改动、目录拓扑与命名混用、目录级扇入扇出与环簇、源码注释 TODO/FIXME/HACK/XXX 聚合、基线收敛统计、僵尸规则、零入度孤岛模块、失效 `ignore`、冗余放宽 `override`、豁免统计与解析盲区）。`--format html` 生成零外链单文件分层热成像体检页（可配 `--open` 一键在浏览器打开——仅支持 `--format html`，否则退出码 `2`——或用 `-o, --output <path>` 保存）。永不执行外部插件。 |
 | `tea-guard trust` | 为当前仓库配置的外部插件计算 SHA-256 指纹并写入仓库外的用户信任账本（`0600` 原子写 JSON）。 |
 | `tea-guard init [--force] [--minimal]` | 自动探测仓库（语言、测试、文档、TSX 视图、SQL 迁移与方言、OpenAPI 3.x 规范）生成开箱通过的 `tea-guard.yaml`（加 `--minimal` 生成静态样板）。文件已存在且未加 `--force` 时以退出码 `2` 拒绝覆盖。 |
 
 | 退出码 | 含义 |
 |--------|------|
-| `0` | `check` 通过（无 `error` 级诊断）、`test` 全部样例通过，或 `report` / `trust` / `init` 执行成功。 |
-| `1` | 存在 `error` 级规则违规（含未授权插件 `plugin/untrusted`、格式错误的 `meta/invalid-ignore`、锁定/基线治理错误），或 `tea-guard test` 存在失败样例。 |
-| `2` | 配置/YAML/schema/继承/基线错误、`locked` 策略违例、无效 glob/正则/Tree-sitter query/`--diff` 引用、缺少样例目录或 `--rule` 无匹配、非 HTML 格式使用 `--open`、插件 `cwd` 越界、插件超时或插件 JSON 协议错误。 |
+| `0` | `check` 通过（或 `--fail-on none` 且无不可抑制的安全/治理错误）、`test` 全部样例通过，或 `report` / `rules` / `trust` / `init` 执行成功。 |
+| `1` | 按 `--fail-on` 触发规则失败（默认 `error`）、任意不可抑制的安全/治理/严格字节码错误（即使传入 `--fail-on none` 仍返回 `1`，含 `plugin/untrusted`、`meta/invalid-ignore`、`meta/locked-*`、`meta/baseline-*`），或 `tea-guard test` 存在失败样例。 |
+| `2` | 配置/YAML/schema/继承/基线错误、`locked` 策略违例、`--staged` 检测到配置未暂存漂移、无效 glob/正则/Tree-sitter query/`--diff` 引用/`--warning-exit-code`、缺少样例目录或 `--rule`/`--explain` 无匹配、非 HTML 格式使用 `--open`、插件 `cwd` 越界、插件超时或插件 JSON 协议错误（`--format json` 下同时输出结构化 JSON 错误封套）。 |
+| `3–255` | 显式传入 `--warning-exit-code <N>` 且仅存在警告时返回的自定义退出码。 |
 
 ## 配置总览（`tea-guard.yaml`）
 
@@ -181,7 +186,11 @@ size:
 | **顶层与团队治理** | `version`、`extends_defaults`、`disable`、`exclude`、`extends`、`locked`、`baseline`、`governance` | 内置默认规则（`size` 600/80/15、增量 `graph/no-cycles`、默认 preset）、全局排除、列表式仓内离线继承 `extends`（可选 `sha256` 校验）、单调防篡改 `locked`、基于指纹的外部 `baseline`、`on_empty_rule` 与 `tea-guard test` 样例配置（[详情](docs/configuration.md#governance-inheritance--baseline)）。 |
 | **架构与目录卫生** | `graph`、`primitives`、`structure`、`docs`、`co_change` | 多作用域 `layer_stacks`（支持栈级与单层 `allow_same_layer`）、兄弟域 `isolate`、`file`/`dir` 环检测、传递 `forbid_imports`、`no_relative_parent`、单入口安全原语锁 `primitives`、目录上限与墓碑、Markdown 路径/链接防漂移与本机路径拦截、diff 协同改动契约（[详情](docs/configuration.md#architecture--hygiene-engines)）。 |
 | **静态契约与字节码** | `openapi`、`sql`、`class` | 纯静态 OpenAPI 3.0/3.1 契约门禁（多分组与仓内 `$ref`）、SQL DDL/迁移回放（`generic`/`postgresql`/`mysql`/`sqlite`、`safe`/`recommended` preset、在线 DDL 与快照漂移）以及纯 Rust JVM `.class` 字节码架构门禁（[详情](docs/configuration.md#static-contract--bytecode-engines)）。 |
-| **体量、模式、雷达与语言** | `size`、`pattern`、`radar`、`languages` | 四态增量体量棘轮（支持警告/强制双档阈值 `warn_*`/`max_*`）、默认与可选 `no-bare-todo` preset、语法树遮罩/多行正则与 Tree-sitter query 规则、Git 熵雷达调优及各语言解析覆写（`tsconfig`、`go_mod`、`source_roots`、`module_roots`、`include_dirs`）（[详情](docs/configuration.md#size-pattern--radar)）。 |
+| **体量、克隆、模式、雷达与语言** | `size`、`clones`、`pattern`、`radar`、`languages` | 四态增量体量棘轮（支持警告/强制双档阈值 `warn_*`/`max_*`）、跨语言 AST 结构克隆门禁（`clones`）、默认与可选 `no-bare-todo` preset、语法树遮罩/多行/作用域正则与 Tree-sitter query 规则、Git 与克隆熵雷达调优及各语言解析覆写（[详情](docs/configuration.md#size-pattern--radar)）。 |
+
+## 官方 GitHub Action（`action.yml`）
+
+仓库根目录内置复合 GitHub Action（[action.yml](action.yml)），自动下载并经 `SHA256SUMS.txt` 校验预编译二进制，支持 PR 合并基线增量检查（`--diff <base>...HEAD`）、单条置顶更新的 PR 汇总评论（含源码 `#L` 跳转、折叠警告与 Job Summary），以及可选的 diff hunk 行内 Review 评论与 SARIF 报告输出。
 
 ## 行内抑制（`tea-guard:ignore`）
 
@@ -196,6 +205,7 @@ import { bridge } from "@/server/bridge";
 expect(() => run()).toThrow(); // tea-guard:ignore pattern/no-bare-to-throw -- 行尾注释作用于当前行
 ```
 
+- 在同一代码行上方连续堆叠多条独立 `tea-guard:ignore` 注释时，全部作用于该目标代码行；规则名不匹配或隔行失配时，诊断会自动附加近邻提示。
 - 缺少 `rule_id` 或 `-- <reason>` 会触发不可抑制的 `meta/invalid-ignore` 错误。
 - 安全、治理与严格字节码完整性规则（`plugin/untrusted`、`meta/invalid-ignore`、`meta/locked-*`、`meta/baseline-*`、`error` 级 `meta/empty-rule-match` 与严格字节码模式下的 `class/*`）**永远不可抑制**——完整清单见 [SECURITY.md](SECURITY.md#security-model)（English）。
 

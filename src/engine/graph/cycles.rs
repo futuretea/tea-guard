@@ -33,6 +33,7 @@ fn build_cycle_graph(
     paths: &GlobSet,
     exclude: &GlobSet,
     granularity: CycleGranularity,
+    ignore_type_only: bool,
 ) -> CycleGraphData {
     let mut adj_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut anchors: BTreeMap<(String, String), (String, usize)> = BTreeMap::new();
@@ -40,6 +41,7 @@ fn build_cycle_graph(
 
     for edge in edges {
         if edge.is_external_test_pkg
+            || (ignore_type_only && edge.is_type_only)
             || exclude.is_match(&edge.from_file)
             || matches_internal(&edge.target, |p| exclude.is_match(p))
             || !paths.is_match(&edge.from_file)
@@ -187,8 +189,13 @@ pub(super) fn check_no_cycles(
     for rule in &cfg.no_cycles {
         let paths = compile_glob_set(&rule.paths)?;
         let exclude = compile_glob_set(&rule.exclude)?;
-        let (nodes, adj, anchors, dir_nodes) =
-            build_cycle_graph(edges, &paths, &exclude, rule.granularity);
+        let (nodes, adj, anchors, dir_nodes) = build_cycle_graph(
+            edges,
+            &paths,
+            &exclude,
+            rule.granularity,
+            rule.ignore_type_only,
+        );
         for scc in Tarjan::run(&adj) {
             if scc.len() <= 1 && !adj[scc[0]].contains(&scc[0]) {
                 continue;

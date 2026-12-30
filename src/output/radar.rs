@@ -141,6 +141,28 @@ fn write_radar_hygiene_agent(out: &mut String, report: &RadarReport) {
             rv.directory, rv.revert_count
         );
     }
+    write_radar_clones_agent(out, report);
+}
+
+fn write_radar_clones_agent(out: &mut String, report: &RadarReport) {
+    for cl in &report.clones {
+        let locs: Vec<String> = cl
+            .occurrences
+            .iter()
+            .take(5)
+            .map(|o| format!("{}:{}-{}", o.file, o.start_line, o.end_line))
+            .collect();
+        let _ = writeln!(
+            out,
+            "CLONE {} | lang={} nodes={} lines={} count={} locations={}",
+            cl.hash,
+            cl.language,
+            cl.node_count,
+            cl.line_count,
+            cl.occurrences.len(),
+            locs.join(",")
+        );
+    }
 }
 
 fn write_radar_topology_and_debt_agent(out: &mut String, report: &RadarReport) {
@@ -381,6 +403,32 @@ fn write_radar_primitives_human(out: &mut String, report: &RadarReport) {
                 rv.recent_reverts.join("; ")
             );
         }
+    }
+    write_radar_clones_human(out, report);
+}
+
+fn write_radar_clones_human(out: &mut String, report: &RadarReport) {
+    if report.clones.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\nStructural AST clones (candidate shared helpers):");
+    for cl in &report.clones {
+        let locs: Vec<String> = cl
+            .occurrences
+            .iter()
+            .take(4)
+            .map(|o| format!("{}:{}-{} ({})", o.file, o.start_line, o.end_line, o.label))
+            .collect();
+        let _ = writeln!(
+            out,
+            "  [{}] {} ({} lines, {} AST nodes, {} sites): {}",
+            cl.hash,
+            cl.language,
+            cl.line_count,
+            cl.node_count,
+            cl.occurrences.len(),
+            locs.join(", ")
+        );
     }
 }
 

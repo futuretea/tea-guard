@@ -1,0 +1,238 @@
+mod common;
+
+use std::fs;
+use tempfile::TempDir;
+
+const TS_CLONE_A: &str = r#"
+export function scoreOrders(orders: number[], minVal: number) {
+  let acc = 0;
+  for (let i = 0; i < orders.length; i++) {
+    const item = orders[i];
+    if (item > minVal && item < 500) {
+      acc += item * 2;
+    } else {
+      acc += item;
+    }
+  }
+  return acc;
+}
+"#;
+
+const TS_CLONE_B: &str = r#"
+export function totalInvoices(invoices: number[], floor: number) {
+  let sum = 0;
+  for (let idx = 0; idx < invoices.length; idx++) {
+    const entry = invoices[idx];
+    if (entry > floor && entry < 999) {
+      sum += entry * 4;
+    } else {
+      sum += entry;
+    }
+  }
+  return sum;
+}
+"#;
+
+const GO_CLONE_A: &str = r#"package alpha
+
+func CalcA(xs []int, limit int) int {
+	sum := 0
+	for _, x := range xs {
+		if x > limit && x < 100 {
+			sum += x * 2
+		} else {
+			sum += x
+		}
+	}
+	return sum
+}
+"#;
+
+const GO_CLONE_B: &str = r#"package beta
+
+func CalcB(ys []int, bound int) int {
+	acc := 0
+	for _, y := range ys {
+		if y > bound && y < 200 {
+			acc += y * 3
+		} else {
+			acc += y
+		}
+	}
+	return acc
+}
+"#;
+
+#[test]
+fn report_surfaces_cross_language_ast_clones_and_check_gate_respects_diff_new_only() {
+    let repo = common::init_git_repo();
+    let cfg_dir = TempDir::new().unwrap();
+    fs::write(
+        repo.path().join("tea-guard.yaml"),
+        r#"
+version: 1
+extends_defaults: false
+clones:
+  enabled: true
+  min_nodes: 20
+  min_lines: 5
+  diff_new_only: true
+radar:
+  top_clones: 10
+  clone_min_nodes: 20
+  clone_min_lines: 5
+"#,
+    )
+    .unwrap();
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::create_dir_all(repo.path().join("pkg/a")).unwrap();
+    fs::create_dir_all(repo.path().join("pkg/b")).unwrap();
+    fs::write(repo.path().join("src/orders.ts"), TS_CLONE_A).unwrap();
+    fs::write(repo.path().join("src/invoices.ts"), TS_CLONE_B).unwrap();
+    fs::write(repo.path().join("pkg/a/a.go"), GO_CLONE_A).unwrap();
+    fs::write(repo.path().join("pkg/b/b.go"), GO_CLONE_B).unwrap();
+    common::git_commit_all(repo.path(), "init legacy clones");
+
+    // 1. Report surfaces both TS and Go clone families
+    let rep = common::run_cli(repo.path(), cfg_dir.path(), &["report", "--format", "json"]);
+    assert_eq!(rep.status.code(), Some(0));
+    let rjson: serde_json::Value = serde_json::from_slice(&rep.stdout).unwrap();
+    let clones = rjson["clones"].as_array().unwrap();
+    assert_eq!(clones.len(), 2, "expected 1 TS + 1 Go clone family: {clones:?}");
+    let langs: Vec<&str> = clones
+        .iter()
+        .map(|c| c["language"].as_str().unwrap())
+        .collect();
+    assert!(langs.contains(&"typescript"));
+    assert!(langs.contains(&"go"));
+
+    // Agent format includes CLONE lines
+    let rep_agent = common::run_cli(repo.path(), cfg_dir.path(), &["report", "--format", "agent"]);
+    assert!(String::from_utf8_lossy(&rep_agent.stdout).contains("CLONE "));
+
+    // 2. Full check reports both clone families
+    let full = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--all", "--format", "json"]);
+    assert_eq!(full.status.code(), Some(1));
+    let fjson: serde_json::Value = serde_json::from_slice(&full.stdout).unwrap();
+    assert_eq!(fjson["diagnostics"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        fjson["diagnostics"][0]["rule_id"].as_str(),
+        Some("clones/duplicate-structure")
+    );
+
+    // 3. Diff check with clean tree stays green (diff_new_only: true)
+    let clean_diff = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--format", "json"]);
+    assert_eq!(clean_diff.status.code(), Some(0));
+
+    // 4. Adding a third TS copy in working tree triggers diff gate
+    fs::write(repo.path().join("src/quotes.ts"), TS_CLONE_B).unwrap();
+    let new_diff = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--format", "json"]);
+    assert_eq!(new_diff.status.code(), Some(1));
+    let njson: serde_json::Value = serde_json::from_slice(&new_diff.stdout).unwrap();
+    let diags = njson["diagnostics"].as_array().unwrap();
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0]["file"].as_str(), Some("src/quotes.ts"));
+}
+
+#[test]
+fn locked_clones_blocks_child_disable_and_threshold_relaxation() {
+    let repo = TempDir::new().unwrap();
+    let cfg_dir = TempDir::new().unwrap();
+    fs::write(
+        repo.path().join("base.yaml"),
+        r#"
+version: 1
+clones:
+  enabled: true
+  min_nodes: 25
+  min_lines: 6
+locked:
+  rules: ["clones"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.path().join("tea-guard.yaml"),
+        r#"
+version: 1
+extends: ["base.yaml"]
+clones:
+  min_nodes: 40
+"#,
+    )
+    .unwrap();
+
+    let res = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--all"]);
+    assert_eq!(res.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("clones"),
+        "stderr: {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn report_clones_stay_active_when_radar_top_clones_is_zero_and_large_file_keeps_helper_clones() {
+    let repo = TempDir::new().unwrap();
+    let cfg_dir = TempDir::new().unwrap();
+    fs::write(
+        repo.path().join("tea-guard.yaml"),
+        r#"
+version: 1
+extends_defaults: false
+clones:
+  enabled: true
+  min_nodes: 20
+  min_lines: 5
+radar:
+  top_clones: 0
+"#,
+    )
+    .unwrap();
+    fs::create_dir_all(repo.path().join("src")).unwrap();
+    fs::write(
+        repo.path().join("src/a.ts"),
+        format!(
+            "// tea-guard:ignore clones/duplicate-structure -- intentional mirror\n{}",
+            TS_CLONE_A.trim_start()
+        ),
+    )
+    .unwrap();
+    fs::write(repo.path().join("src/b.ts"), TS_CLONE_B).unwrap();
+
+    // Even when radar.top_clones == 0, report still extracts fragments for clones gate so ignore is not falsely stale
+    let rep = common::run_cli(repo.path(), cfg_dir.path(), &["report", "--format", "json"]);
+    assert_eq!(rep.status.code(), Some(0));
+    let rjson: serde_json::Value = serde_json::from_slice(&rep.stdout).unwrap();
+    assert!(
+        rjson["stale_ignores"].as_array().unwrap().is_empty(),
+        "expected no false stale ignore: {}",
+        rjson["stale_ignores"]
+    );
+
+    // Large first function with many sub-blocks must not evict duplicated helper functions later in the file
+    let mut big = String::from("export function giant(n: number) {\n  let total = 0;\n");
+    for i in 0..80 {
+        big.push_str(&format!(
+            "  if (n > {i}) {{ total += (n + {i}) * 2; }} else {{ total -= {i}; }}\n"
+        ));
+    }
+    big.push_str("  return total;\n}\n");
+    big.push_str(TS_CLONE_A);
+    big.push_str(TS_CLONE_B);
+    fs::remove_file(repo.path().join("src/a.ts")).unwrap();
+    fs::remove_file(repo.path().join("src/b.ts")).unwrap();
+    fs::write(repo.path().join("src/giant_and_helpers.ts"), big).unwrap();
+
+    let check = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--all", "--format", "json"]);
+    assert_eq!(check.status.code(), Some(1), "stdout: {}", String::from_utf8_lossy(&check.stdout));
+    let cjson: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert!(
+        cjson["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["rule_id"] == "clones/duplicate-structure"),
+        "expected duplicated helper functions inside large file to be detected"
+    );
+}

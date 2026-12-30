@@ -65,6 +65,7 @@ pub fn run_radar_with_contracts(
     } else {
         Vec::new()
     };
+    let clones = collect_scoped_clones(cfg, input);
 
     RadarReport {
         schema_version: 1,
@@ -88,11 +89,30 @@ pub fn run_radar_with_contracts(
         primitive_bypasses: primitives::compute_primitive_bypasses(cfg, graph, input),
         hidden_co_changes,
         revert_hotspots,
+        clones,
         structure_summary: topology::compute_structure_summary(cfg, input),
         dependency_summary: topology::compute_dependency_summary(cfg, input),
         todo_summary: todos::compute_todo_summary(cfg, input),
         baseline_summary: input.baseline_summary.clone(),
     }
+}
+
+fn collect_scoped_clones(
+    cfg: &RadarConfig,
+    input: &RadarInput,
+) -> Vec<crate::model::CloneGroup> {
+    let mut clones: Vec<crate::model::CloneGroup> = input
+        .clone_groups
+        .iter()
+        .filter(|g| {
+            g.occurrences
+                .iter()
+                .any(|o| input.file_in_scope(&normalize_rel_path(&o.file)))
+        })
+        .cloned()
+        .collect();
+    clones.truncate(cfg.top_clones);
+    clones
 }
 
 struct ScopedHygiene {

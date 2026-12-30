@@ -1,0 +1,419 @@
+name: "tea-guard"
+description: "Cross-language, zero-runtime repository entropy control and architecture gate"
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  version:
+    description: "tea-guard release tag to run (e.g. 'v0.13.0' or 'latest')"
+    required: false
+    default: "latest"
+  binary:
+    description: "Optional path to an already-installed tea-guard executable (skips release download)"
+    required: false
+    default: ""
+  directory:
+    description: "Repository subdirectory to check (passed to --root)"
+    required: false
+    default: "."
+  config:
+    description: "Optional explicit path to tea-guard.yaml"
+    required: false
+    default: ""
+  mode:
+    description: "Check mode: 'diff' (merge-base PR diff on pull_request, --all otherwise) or 'all'"
+    required: false
+    default: "diff"
+  scope:
+    description: "Optional newline-separated --scope path/glob filters"
+    required: false
+    default: ""
+  fail-on:
+    description: "Diagnostic severity threshold that fails the action: 'error', 'warn', or 'none'"
+    required: false
+    default: "error"
+  comment:
+    description: "Post or update a sticky PR summary comment (requires pull-requests: write)"
+    required: false
+    default: "true"
+  comment-on-clean:
+    description: "Create a new PR comment even when 0 issues are found (existing sticky comments are always updated)"
+    required: false
+    default: "false"
+  review-comments:
+    description: "Post inline PR review comments on changed diff hunk lines (requires pull-requests: write)"
+    required: false
+    default: "false"
+  sarif-file:
+    description: "Optional output path to also generate a SARIF 2.1.0 report"
+    required: false
+    default: ""
+  trust-plugins:
+    description: "Pinned external plugin digests (<id>=<sha256>, newline/comma separated); passed via TEA_GUARD_TRUSTED_PLUGINS"
+    required: false
+    default: ""
+  token:
+    description: "GitHub token for PR comments and release resolution"
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: "Exit code returned by tea-guard check"
+    value: ${{ steps.run.outputs.exit_code }}
+  error-count:
+    description: "Number of error diagnostics reported"
+    value: ${{ steps.run.outputs.error_count }}
+  warning-count:
+    description: "Number of warning diagnostics reported"
+    value: ${{ steps.run.outputs.warning_count }}
+  suppressed-count:
+    description: "Number of suppressed diagnostics"
+    value: ${{ steps.run.outputs.suppressed_count }}
+  scanned-files:
+    description: "Number of scanned files"
+    value: ${{ steps.run.outputs.scanned_files }}
+  complete:
+    description: "Whether all applicable engines ran without skips ('true' or 'false')"
+    value: ${{ steps.run.outputs.complete }}
+  report-path:
+    description: "Absolute path to the generated JSON report file"
+    value: ${{ steps.run.outputs.report_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve tea-guard target and version
+      id: resolve
+      shell: bash
+      env:
+        INPUT_BINARY: ${{ inputs.binary }}
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        if [[ -n "$INPUT_BINARY" ]]; then
+          if [[ ! -x "$INPUT_BINARY" ]]; then
+            echo "::error::Specified tea-guard binary is not executable: $INPUT_BINARY"
+            exit 2
+          fi
+          echo "bin_path=$INPUT_BINARY" >> "$GITHUB_OUTPUT"
+          echo "need_download=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        case "${RUNNER_OS}:${RUNNER_ARCH}" in
+          Linux:X64)    TARGET="linux-x64-gnu"; EXT="tar.gz"; BIN="tea-guard" ;;
+          Linux:ARM64)  TARGET="linux-arm64-gnu"; EXT="tar.gz"; BIN="tea-guard" ;;
+          macOS:ARM64)  TARGET="darwin-arm64"; EXT="tar.gz"; BIN="tea-guard" ;;
+          macOS:X64)    TARGET="darwin-x64"; EXT="tar.gz"; BIN="tea-guard" ;;
+          Windows:X64)  TARGET="win32-x64-msvc"; EXT="zip"; BIN="tea-guard.exe" ;;
+          *)
+            echo "::error::Unsupported runner platform ${RUNNER_OS}/${RUNNER_ARCH}"
+            exit 2
+            ;;
+        esac
+
+        VERSION="$INPUT_VERSION"
+        if [[ "$VERSION" == "latest" ]]; then
+          AUTH_HEADER=()
+          if [[ -n "$GH_TOKEN" ]]; then
+            AUTH_HEADER=(-H "Authorization: Bearer $GH_TOKEN")
+          fi
+          VERSION=$(curl -fsSL "${AUTH_HEADER[@]}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/futuretea/tea-guard/releases/latest" \
+            | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (!d.tag_name) process.exit(1); console.log(d.tag_name);')
+        fi
+        if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$ ]]; then
+          echo "::error::Invalid tea-guard version tag: $VERSION"
+          exit 2
+        fi
+
+        CACHE_DIR="$RUNNER_TEMP/tea-guard-bin/${VERSION}/${TARGET}"
+        echo "need_download=true" >> "$GITHUB_OUTPUT"
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+        echo "ext=$EXT" >> "$GITHUB_OUTPUT"
+        echo "bin_name=$BIN" >> "$GITHUB_OUTPUT"
+        echo "cache_dir=$CACHE_DIR" >> "$GITHUB_OUTPUT"
+        echo "bin_path=$CACHE_DIR/$BIN" >> "$GITHUB_OUTPUT"
+
+    - name: Cache tea-guard binary
+      id: cache
+      if: steps.resolve.outputs.need_download == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.resolve.outputs.cache_dir }}
+        key: tea-guard-bin-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.target }}
+
+    - name: Download and verify tea-guard release binary
+      if: steps.resolve.outputs.need_download == 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ steps.resolve.outputs.version }}
+        TARGET: ${{ steps.resolve.outputs.target }}
+        EXT: ${{ steps.resolve.outputs.ext }}
+        BIN_NAME: ${{ steps.resolve.outputs.bin_name }}
+        CACHE_DIR: ${{ steps.resolve.outputs.cache_dir }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$CACHE_DIR"
+        TMP_DIR=$(mktemp -d)
+        trap 'rm -rf "$TMP_DIR"' EXIT
+        ARCHIVE="tea-guard-${VERSION}-${TARGET}.${EXT}"
+        BASE_URL="https://github.com/futuretea/tea-guard/releases/download/${VERSION}"
+        curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+        curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+
+        EXPECTED=$(awk -v f="$ARCHIVE" '$2 == f || $2 == ("*" f) { print $1 }' "${TMP_DIR}/SHA256SUMS.txt")
+        if [[ -z "$EXPECTED" ]]; then
+          echo "::error::Archive ${ARCHIVE} not listed in SHA256SUMS.txt"
+          exit 2
+        fi
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL=$(sha256sum "${TMP_DIR}/${ARCHIVE}" | awk '{ print $1 }')
+        else
+          ACTUAL=$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{ print $1 }')
+        fi
+        if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+          echo "::error::SHA-256 mismatch for ${ARCHIVE}: expected ${EXPECTED}, got ${ACTUAL}"
+          rm -rf "$CACHE_DIR"
+          exit 2
+        fi
+
+        mkdir -p "${TMP_DIR}/unpacked"
+        if [[ "$EXT" == "zip" ]]; then
+          unzip -q "${TMP_DIR}/${ARCHIVE}" -d "${TMP_DIR}/unpacked"
+        else
+          tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}/unpacked"
+        fi
+        FOUND_BIN=$(find "${TMP_DIR}/unpacked" -maxdepth 2 -type f -name "$BIN_NAME" | head -n 1)
+        if [[ -z "$FOUND_BIN" ]]; then
+          echo "::error::Release archive ${ARCHIVE} did not contain regular binary ${BIN_NAME}"
+          rm -rf "$CACHE_DIR"
+          exit 2
+        fi
+        cp "$FOUND_BIN" "${CACHE_DIR}/${BIN_NAME}"
+        chmod +x "${CACHE_DIR}/${BIN_NAME}"
+        "${CACHE_DIR}/${BIN_NAME}" --version
+
+    - name: Run tea-guard check
+      id: run
+      shell: bash
+      env:
+        BIN: ${{ steps.resolve.outputs.bin_path }}
+        INPUT_DIR: ${{ inputs.directory }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_SCOPE: ${{ inputs.scope }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        TEA_GUARD_TRUSTED_PLUGINS: ${{ inputs.trust-plugins }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        set -euo pipefail
+        REPORT_PATH="$RUNNER_TEMP/tea-guard-report.json"
+        ARGS=(check --root "$INPUT_DIR" --format json --output "$REPORT_PATH" --fail-on "$INPUT_FAIL_ON")
+        if [[ -n "$INPUT_CONFIG" ]]; then
+          ARGS+=(--config "$INPUT_CONFIG")
+        fi
+        if [[ "$INPUT_MODE" == "all" ]]; then
+          ARGS+=(--all)
+        elif [[ "$EVENT_NAME" == "pull_request" && -n "$PR_BASE_SHA" ]]; then
+          ARGS+=(--diff "${PR_BASE_SHA}...HEAD")
+        else
+          ARGS+=(--all)
+        fi
+        SCOPE_ARGS=()
+        if [[ -n "$INPUT_SCOPE" ]]; then
+          while IFS= read -r pat || [[ -n "$pat" ]]; do
+            pat="${pat%$'\r'}"
+            pat="${pat#"${pat%%[![:space:]]*}"}"
+            pat="${pat%"${pat##*[![:space:]]}"}"
+            [[ -n "$pat" ]] && SCOPE_ARGS+=(--scope "$pat")
+          done <<< "$INPUT_SCOPE"
+        fi
+        if (( ${#SCOPE_ARGS[@]} > 0 )); then
+          ARGS+=("${SCOPE_ARGS[@]}")
+        fi
+
+        set +e
+        "$BIN" "${ARGS[@]}"
+        EXIT_CODE=$?
+        set -e
+
+        if [[ -n "$INPUT_SARIF_FILE" && "$EXIT_CODE" -ne 2 ]]; then
+          SARIF_ARGS=(check --root "$INPUT_DIR" --format sarif --output "$INPUT_SARIF_FILE" --fail-on none)
+          [[ -n "$INPUT_CONFIG" ]] && SARIF_ARGS+=(--config "$INPUT_CONFIG")
+          if [[ "$INPUT_MODE" == "all" || "$EVENT_NAME" != "pull_request" || -z "$PR_BASE_SHA" ]]; then
+            SARIF_ARGS+=(--all)
+          else
+            SARIF_ARGS+=(--diff "${PR_BASE_SHA}...HEAD")
+          fi
+          if (( ${#SCOPE_ARGS[@]} > 0 )); then
+            SARIF_ARGS+=("${SCOPE_ARGS[@]}")
+          fi
+          "$BIN" "${SARIF_ARGS[@]}" || true
+        fi
+
+        echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+        echo "report_path=$REPORT_PATH" >> "$GITHUB_OUTPUT"
+        REPORT_PATH="$REPORT_PATH" node -e '
+          const fs = require("node:fs");
+          const out = process.env.GITHUB_OUTPUT;
+          let r = {};
+          try { r = JSON.parse(fs.readFileSync(process.env.REPORT_PATH, "utf8")); } catch {}
+          const diags = Array.isArray(r.diagnostics) ? r.diagnostics : [];
+          const errs = diags.filter(d => d.severity === "error").length;
+          const warns = diags.filter(d => d.severity === "warn").length;
+          const complete = r.ok !== false && r.complete === true;
+          fs.appendFileSync(out,
+            `error_count=${errs}\nwarning_count=${warns}\nsuppressed_count=${r.suppressed_count ?? 0}\nscanned_files=${r.scanned_files ?? 0}\ncomplete=${complete}\n`
+          );
+        '
+
+    - name: Publish job summary and PR comments
+      if: always() && steps.run.outputs.report_path != ''
+      uses: actions/github-script@v7
+      env:
+        COMPOSITE_ACTION_PATH: ${{ github.action_path }}
+        REPORT_PATH: ${{ steps.run.outputs.report_path }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_COMMENT_ON_CLEAN: ${{ inputs.comment-on-clean }}
+        INPUT_REVIEW_COMMENTS: ${{ inputs.review-comments }}
+        INPUT_DIR: ${{ inputs.directory }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      with:
+        github-token: ${{ inputs.token }}
+        script: |
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { pathToFileURL } = require("node:url");
+          const modUrl = pathToFileURL(
+            path.join(process.env.COMPOSITE_ACTION_PATH, "scripts/render-github-action-comment.mjs")
+          ).href;
+          const {
+            SUMMARY_MARKER,
+            REVIEW_MARKER,
+            renderSummaryComment,
+            selectInlineReviewComments,
+          } = await import(modUrl);
+
+          let report;
+          try {
+            report = JSON.parse(fs.readFileSync(process.env.REPORT_PATH, "utf8"));
+          } catch (err) {
+            report = { ok: false, error: { kind: "io", message: `Failed to read report: ${err.message}` } };
+          }
+
+          const rendered = renderSummaryComment(report, {
+            serverUrl: process.env.GITHUB_SERVER_URL,
+            repository: process.env.GITHUB_REPOSITORY,
+            headSha: process.env.HEAD_SHA,
+            dirPrefix: process.env.INPUT_DIR,
+            commentOnClean: process.env.INPUT_COMMENT_ON_CLEAN === "true",
+          });
+
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${rendered.body}\n`);
+          }
+
+          const prNumber = context.payload.pull_request?.number;
+          if (!prNumber) return;
+          const { owner, repo } = context.repo;
+
+          const handlePrApiError = (label, err) => {
+            const msg = String(err?.message || err);
+            if (err?.status === 403 || /Resource not accessible by integration/i.test(msg)) {
+              core.warning(`Skipping ${label}: token lacks pull-requests: write permission (e.g. fork PR).`);
+              return;
+            }
+            throw err;
+          };
+
+          if (process.env.INPUT_COMMENT === "true") {
+            try {
+              const existing = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+              });
+              const sticky = existing.find(
+                (c) => c.user?.type === "Bot" && typeof c.body === "string" && c.body.includes(SUMMARY_MARKER)
+              );
+              if (sticky) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: sticky.id,
+                  body: rendered.body,
+                });
+              } else if (rendered.shouldCreateNew) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: prNumber,
+                  body: rendered.body,
+                });
+              }
+            } catch (err) {
+              handlePrApiError("PR summary comment", err);
+            }
+          }
+
+          if (process.env.INPUT_REVIEW_COMMENTS === "true" && report.ok !== false) {
+            try {
+              const prFiles = await github.paginate(github.rest.pulls.listFiles, {
+                owner,
+                repo,
+                pull_number: prNumber,
+                per_page: 100,
+              });
+              const patchMap = new Map(prFiles.map((f) => [f.filename, f.patch || ""]));
+              const inlineComments = selectInlineReviewComments(report, patchMap, {
+                dirPrefix: process.env.INPUT_DIR,
+              });
+              const priorReviews = await github.paginate(github.rest.pulls.listReviewComments, {
+                owner,
+                repo,
+                pull_number: prNumber,
+                per_page: 100,
+              });
+              const priorIds = priorReviews
+                .filter((c) => c.user?.type === "Bot" && typeof c.body === "string" && c.body.includes(REVIEW_MARKER))
+                .map((c) => c.id);
+
+              // Post new inline comments BEFORE deleting prior ones so API errors never erase prior feedback.
+              if (inlineComments.length > 0) {
+                await github.rest.pulls.createReview({
+                  owner,
+                  repo,
+                  pull_number: prNumber,
+                  commit_id: process.env.HEAD_SHA,
+                  event: "COMMENT",
+                  comments: inlineComments,
+                });
+              }
+              for (const commentId of priorIds) {
+                await github.rest.pulls.deleteReviewComment({
+                  owner,
+                  repo,
+                  comment_id: commentId,
+                }).catch(() => {});
+              }
+            } catch (err) {
+              handlePrApiError("inline PR review comments", err);
+            }
+          }
+
+    - name: Enforce exit code
+      if: ${{ !cancelled() && steps.run.outputs.exit_code != '' }}
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+      run: |
+        exit "$EXIT_CODE"

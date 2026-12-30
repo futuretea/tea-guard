@@ -12,7 +12,18 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-const FAST_FILES_WARNING: &str = "Fast --files mode checked file-local engines (size, pattern, docs); skipped repo-wide engines (graph, structure, co-change, sync, openapi, sql, class, plugins).";
+const FAST_FILES_WARNING: &str = "Fast --files mode checked file-local engines (size, pattern, docs); skipped repo-wide engines (graph, clones, structure, co-change, sync, openapi, sql, class, plugins).";
+const FAST_FILES_SKIPPED_ENGINES: &[&str] = &[
+    "graph",
+    "clones",
+    "structure",
+    "co-change",
+    "sync",
+    "openapi",
+    "sql",
+    "class",
+    "plugins",
+];
 
 fn find_git_top_root(canon_root: &Path) -> PathBuf {
     for anc in canon_root.ancestors() {
@@ -41,7 +52,10 @@ struct GitignoreStack {
 impl GitignoreStack {
     fn new(canon_root: &Path) -> Self {
         let top_root = find_git_top_root(canon_root);
-        let info_exclude = load_single_gitignore(&top_root, &top_root.join(".git/info/exclude"));
+        let exclude_path = git::resolve_git_common_dir(&top_root)
+            .map(|c| c.join("info/exclude"))
+            .unwrap_or_else(|| top_root.join(".git/info/exclude"));
+        let info_exclude = load_single_gitignore(&top_root, &exclude_path);
         Self {
             top_root,
             info_exclude,
@@ -155,6 +169,20 @@ fn resolve_target_file(
     Ok((normalize_rel_path(&rel.to_string_lossy()), canon_target))
 }
 
+fn load_parent_git_attrs(git_attrs: &mut fs::GitAttributes, canon_root: &Path, rel: &str) {
+    let Some((parent, _)) = rel.rsplit_once('/') else {
+        return;
+    };
+    let mut acc = String::new();
+    for seg in parent.split('/') {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(seg);
+        git_attrs.load_dir_if_present(canon_root, &acc);
+    }
+}
+
 fn load_target_snapshots(
     repo_root: &Path,
     raw_paths: &[PathBuf],
@@ -169,6 +197,7 @@ fn load_target_snapshots(
         ))
     })?;
     let excluder = fs::PathExcluder::new(extra_excludes)?;
+    let mut git_attrs = fs::GitAttributes::load_for_repo(&canon_root);
     let mut gitignore = GitignoreStack::new(&canon_root);
     let mut seen = BTreeSet::new();
     let mut snapshots = Vec::new();
@@ -179,11 +208,18 @@ fn load_target_snapshots(
         if !seen.insert(rel.clone()) {
             continue;
         }
+        load_parent_git_attrs(&mut git_attrs, &canon_root, &rel);
         if excluder.is_excluded(&rel) || gitignore.is_ignored(&abs) {
             warnings.push(format!("Skipped ignored or excluded file '{rel}'."));
             continue;
         }
         target_rels.push(rel.clone());
+        if fs::is_builtin_minified_path(&rel) || git_attrs.is_generated_or_vendored(&rel) {
+            if !has_asset_budgets {
+                warnings.push(format!("Skipped generated/minified file '{rel}'."));
+            }
+            continue;
+        }
         if is_binary_prefix(&abs)? {
             if !has_asset_budgets {
                 warnings.push(format!("Skipped binary file '{rel}'."));
@@ -260,6 +296,12 @@ pub(super) fn cmd_check_files(
 ) -> Result<(String, i32), AppError> {
     let cfg = config::load_config(repo_root, explicit_config)?;
     let mut warnings = Vec::new();
+    if args.no_inline_ignores {
+        warnings.push(
+            "Audit mode (`--no-inline-ignores`): inline `tea-guard:ignore` suppressions are bypassed in memory."
+                .to_string(),
+        );
+    }
     let has_asset_budgets = cfg.size.enabled && !cfg.size.asset_budgets.is_empty();
     let (files, target_rels) =
         load_target_snapshots(repo_root, &args.files, &cfg.exclude, has_asset_budgets, &mut warnings)?;
@@ -283,8 +325,17 @@ pub(super) fn cmd_check_files(
     raw_diags.extend(docs::run_docs(repo_root, &cfg.docs, &files)?);
     warnings.push(FAST_FILES_WARNING.to_string());
 
-    let (after_inline, inline_suppressed) =
-        super::filter_disabled_and_suppressed(&cfg, raw_diags, &analysis.ignores, None);
+    let (after_inline, inline_suppressed) = super::filter_disabled_and_suppressed_opts(
+        &cfg,
+        raw_diags,
+        &analysis.ignores,
+        None,
+        args.no_inline_ignores,
+    );
+    let skipped_engines = FAST_FILES_SKIPPED_ENGINES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     let report = super::finalize_check_report(
         repo_root,
         &cfg,
@@ -297,10 +348,14 @@ pub(super) fn cmd_check_files(
         BaselineStaleMode::Skip,
         0,
         warnings,
+        skipped_engines,
+        args.fail_on,
+        args.warning_exit_code,
     )?;
     let exit_code = report.exit_code;
     let rendered = output::render_check(&report, args.format, args.verbose, &[]);
-    Ok((rendered, exit_code))
+    let final_out = super::check::deliver_check_output(rendered, args.output.as_deref())?;
+    Ok((final_out, exit_code))
 }
 
 #[cfg(test)]

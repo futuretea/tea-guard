@@ -1,5 +1,7 @@
 pub mod class;
+pub mod clones;
 pub mod governance;
+pub mod hardening;
 pub mod openapi;
 pub mod pattern;
 mod rules;
@@ -9,6 +11,8 @@ pub mod sync;
 pub use class::{
     ClassArchRule, ClassConfig, ClassModifierKind, ClassRuleForbid, ClassRuleMust, ClassSelector,
 };
+pub use clones::{ClonesConfig, DEFAULT_CLONE_MIN_LINES, DEFAULT_CLONE_MIN_NODES};
+pub use hardening::PackageHardeningConfig;
 
 pub use governance::{
     is_rule_locked, normalize_sha256_hex, validate_baseline, validate_extends, validate_governance,
@@ -237,6 +241,12 @@ pub struct RadarConfig {
     pub co_change_min_confidence_pct: usize,
     #[serde(default = "default_top_hidden_co_changes")]
     pub top_hidden_co_changes: usize,
+    #[serde(default = "default_top_clones")]
+    pub top_clones: usize,
+    #[serde(default = "default_clone_min_nodes")]
+    pub clone_min_nodes: usize,
+    #[serde(default = "default_clone_min_lines")]
+    pub clone_min_lines: usize,
 }
 
 impl Default for RadarConfig {
@@ -260,6 +270,9 @@ impl Default for RadarConfig {
             co_change_min_commits: 3,
             co_change_min_confidence_pct: 70,
             top_hidden_co_changes: 10,
+            top_clones: 10,
+            clone_min_nodes: DEFAULT_CLONE_MIN_NODES,
+            clone_min_lines: DEFAULT_CLONE_MIN_LINES,
         }
     }
 }
@@ -268,6 +281,7 @@ impl Default for RadarConfig {
 pub struct EffectiveConfig {
     pub version: u32,
     pub config_path: Option<String>,
+    pub config_chain_paths: Vec<String>,
     pub used_defaults: bool,
     pub extends_defaults: bool,
     pub disabled: BTreeSet<String>,
@@ -277,6 +291,7 @@ pub struct EffectiveConfig {
     pub primitives: Vec<PrimitiveRule>,
     pub graph: GraphConfig,
     pub size: SizeConfig,
+    pub clones: ClonesConfig,
     pub pattern: PatternConfig,
     pub structure: StructureConfig,
     pub docs: DocsConfig,
@@ -345,4 +360,13 @@ fn default_co_change_min_confidence_pct() -> usize {
 }
 fn default_top_hidden_co_changes() -> usize {
     10
+}
+fn default_top_clones() -> usize {
+    10
+}
+fn default_clone_min_nodes() -> usize {
+    DEFAULT_CLONE_MIN_NODES
+}
+fn default_clone_min_lines() -> usize {
+    DEFAULT_CLONE_MIN_LINES
 }

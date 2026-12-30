@@ -1,5 +1,7 @@
 use super::schema::class::RawClassConfig;
+use super::schema::clones::RawClonesConfig;
 use super::schema::governance::{RawBaselineConfig, RawGovernanceConfig};
+use super::schema::hardening::RawPackageHardeningConfig;
 use super::schema::openapi::RawOpenApiConfig;
 use super::schema::sql::RawSqlConfig;
 use super::schema::sync::RawSyncConfig;
@@ -54,6 +56,8 @@ pub(super) struct RawConfig {
     #[serde(default)]
     pub(super) size: Option<RawSizeConfig>,
     #[serde(default)]
+    pub(super) clones: Option<RawClonesConfig>,
+    #[serde(default)]
     pub(super) pattern: PatternConfig,
     #[serde(default)]
     pub(super) structure: Option<RawStructureConfig>,
@@ -91,6 +95,7 @@ pub(super) fn merge_raw_configs(parent: RawConfig, child: RawConfig) -> RawConfi
         primitives: merge_by_key(parent.primitives, child.primitives, |p: &PrimitiveRule| p.name.clone()),
         graph: merge_graph(parent.graph, child.graph),
         size: merge_raw_size(parent.size, child.size),
+        clones: merge_clones(parent.clones, child.clones),
         pattern: merge_pattern(parent.pattern, child.pattern),
         structure: merge_structure(parent.structure, child.structure),
         docs: merge_docs(parent.docs, child.docs),
@@ -247,6 +252,30 @@ fn merge_raw_size(
     }
 }
 
+fn merge_clones(
+    parent: Option<RawClonesConfig>,
+    child: Option<RawClonesConfig>,
+) -> Option<RawClonesConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(RawClonesConfig {
+            enabled: c.enabled.or(p.enabled),
+            paths: merge_opt_vec(p.paths, c.paths, union_strings),
+            exclude: union_strings(p.exclude, c.exclude),
+            exclude_tests: c.exclude_tests.or(p.exclude_tests),
+            min_nodes: c.min_nodes.or(p.min_nodes),
+            min_lines: c.min_lines.or(p.min_lines),
+            min_occurrences: c.min_occurrences.or(p.min_occurrences),
+            diff_new_only: c.diff_new_only.or(p.diff_new_only),
+            severity: c.severity.or(p.severity),
+            why: c.why.or(p.why),
+            hint: c.hint.or(p.hint),
+        }),
+    }
+}
+
 fn merge_workspace_deps(
     parent: Option<RawWorkspaceDepsConfig>,
     child: Option<RawWorkspaceDepsConfig>,
@@ -260,6 +289,32 @@ fn merge_workspace_deps(
             check_version_drift: c.check_version_drift.or(p.check_version_drift),
             require_catalog: c.require_catalog.or(p.require_catalog),
             exclude_workspaces: union_strings(p.exclude_workspaces, c.exclude_workspaces),
+            allowlist: union_strings(p.allowlist, c.allowlist),
+            severity: c.severity.or(p.severity),
+        }),
+    }
+}
+
+fn merge_package_hardening(
+    parent: Option<RawPackageHardeningConfig>,
+    child: Option<RawPackageHardeningConfig>,
+) -> Option<RawPackageHardeningConfig> {
+    match (parent, child) {
+        (None, None) => None,
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (Some(p), Some(c)) => Some(RawPackageHardeningConfig {
+            enabled: c.enabled.or(p.enabled),
+            pnpm_min_release_age_minutes: c
+                .pnpm_min_release_age_minutes
+                .or(p.pnpm_min_release_age_minutes),
+            require_pnpm_block_exotic_subdeps: c
+                .require_pnpm_block_exotic_subdeps
+                .or(p.require_pnpm_block_exotic_subdeps),
+            require_pnpm_trust_policy: c
+                .require_pnpm_trust_policy
+                .or(p.require_pnpm_trust_policy),
+            forbid_exotic_deps: c.forbid_exotic_deps.or(p.forbid_exotic_deps),
             allowlist: union_strings(p.allowlist, c.allowlist),
             severity: c.severity.or(p.severity),
         }),
@@ -287,6 +342,7 @@ fn merge_structure(
             max_depth: c.max_depth.or(p.max_depth),
             overrides: dedup_extend(p.overrides, c.overrides),
             workspace_deps: merge_workspace_deps(p.workspace_deps, c.workspace_deps),
+            package_hardening: merge_package_hardening(p.package_hardening, c.package_hardening),
         }),
     }
 }

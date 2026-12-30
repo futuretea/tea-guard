@@ -2,10 +2,10 @@ use crate::cli::ReportFormat;
 use crate::config::{EffectiveConfig, SizeConfig};
 use crate::engine::pattern::{self, CompiledPatterns};
 use crate::engine::size;
-use crate::lang::{self, ParsedFile, ResolverContext};
+use crate::lang::{self, syntax, ParsedFile, ResolverContext};
 use crate::model::{
-    AppError, CommentLine, Diagnostic, DiffBaseline, FileSnapshot, FunctionMetric, IgnoreDirective,
-    ImportEdge, Language, SourceFileMeta, StaleOverrideEntry, UnresolvedImport,
+    AppError, CloneFragment, CommentLine, Diagnostic, DiffBaseline, FileSnapshot, FunctionMetric,
+    IgnoreDirective, ImportEdge, Language, SourceFileMeta, StaleOverrideEntry, UnresolvedImport,
 };
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -33,6 +33,7 @@ pub(super) struct Analysis {
     pub rust_mod_edges: Vec<(String, String)>,
     pub ignores: Vec<IgnoreDirective>,
     pub report_sources: Vec<ReportSource>,
+    pub clone_fragments: Vec<CloneFragment>,
 }
 
 impl Analysis {
@@ -71,6 +72,23 @@ struct PathAnalysis {
     diagnostics: Vec<Diagnostic>,
     ignores: Vec<IgnoreDirective>,
     invalid_ignores: Vec<Diagnostic>,
+    clone_fragments: Vec<CloneFragment>,
+}
+
+fn clone_extract_thresholds(cfg: &EffectiveConfig, mode: &Mode<'_>) -> Option<(usize, usize)> {
+    match mode {
+        Mode::Check(_) if cfg.clones.enabled => Some((cfg.clones.min_nodes, cfg.clones.min_lines)),
+        Mode::Report(_) => match (cfg.radar.top_clones > 0, cfg.clones.enabled) {
+            (true, true) => Some((
+                cfg.radar.clone_min_nodes.min(cfg.clones.min_nodes),
+                cfg.radar.clone_min_lines.min(cfg.clones.min_lines),
+            )),
+            (true, false) => Some((cfg.radar.clone_min_nodes, cfg.radar.clone_min_lines)),
+            (false, true) => Some((cfg.clones.min_nodes, cfg.clones.min_lines)),
+            (false, false) => None,
+        },
+        _ => None,
+    }
 }
 
 pub(super) fn analyze(
@@ -84,6 +102,7 @@ pub(super) fn analyze(
         Mode::Files(b) => (b, false),
         Mode::Report(_) => (None, true),
     };
+    let clone_thresholds = clone_extract_thresholds(cfg, &mode);
     let ignores_only = matches!(mode, Mode::Report(format) if format != ReportFormat::Html);
     // Check must validate queries even on empty input. Plain reports can wait for an ignore.
     let compile = || CompiledPatterns::compile(&cfg.pattern);
@@ -118,7 +137,7 @@ pub(super) fn analyze(
             }
             let earlier = others.iter().filter_map(|f| lang::parse_file(f, ctx));
             for pf in earlier.chain(parsed) {
-                result.record_source(pf, source, ctx, &mode, need_mods);
+                result.record_source(pf, source, ctx, &mode, need_mods, clone_thresholds);
             }
             (source.rel_path.as_str(), result)
         })
@@ -136,12 +155,21 @@ impl PathAnalysis {
         ctx: &ResolverContext,
         mode: &Mode<'_>,
         need_mods: bool,
+        clone_thresholds: Option<(usize, usize)>,
     ) {
         if need_mods && pf.language == Language::Rust {
             self.rust_mod_edges.extend(lang::rust::declared_mod_edges(
                 &pf,
                 &source.content,
                 &ctx.scanned_files,
+            ));
+        }
+        if let Some((min_nodes, min_lines)) = clone_thresholds {
+            self.clone_fragments.extend(syntax::extract_clone_fragments(
+                &pf,
+                &source.content,
+                min_nodes,
+                min_lines,
             ));
         }
         if matches!(mode, Mode::Report(_)) {
@@ -176,6 +204,7 @@ fn collect_results(results: Vec<(&str, PathAnalysis)>) -> (Analysis, Vec<Diagnos
         analysis.rust_mod_edges.extend(result.rust_mod_edges);
         analysis.report_sources.extend(result.report_sources);
         analysis.ignores.extend(result.ignores);
+        analysis.clone_fragments.extend(result.clone_fragments);
         diagnostics.extend(result.diagnostics);
         invalid_ignores.extend(result.invalid_ignores);
     }

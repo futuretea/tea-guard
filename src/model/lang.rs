@@ -66,12 +66,49 @@ pub fn is_test_path(rel_path: &str) -> bool {
     }
     norm.starts_with("src/test/")
         || norm.contains("/src/test/")
-        || norm.split('/').any(|seg| {
+        || (norm.split('/').any(|seg| {
             matches!(
                 seg,
                 "tests" | "Tests" | "__tests__" | "testdata" | "spec"
             )
-        })
+        }) && !is_web_route_under_tests(&norm, fname))
+}
+
+fn is_web_route_under_tests(norm: &str, fname: &str) -> bool {
+    let segs: Vec<&str> = norm.split('/').collect();
+    if segs.len() < 3
+        || segs
+            .iter()
+            .any(|&s| matches!(s, "__tests__" | "testdata" | "spec" | "Tests"))
+    {
+        return false;
+    }
+    let has_route_root = segs
+        .iter()
+        .position(|&s| matches!(s, "app" | "pages"))
+        .is_some_and(|root_idx| {
+            !segs[..root_idx].contains(&"tests")
+                && segs[root_idx + 1..segs.len() - 1].contains(&"tests")
+        });
+    if !has_route_root {
+        return false;
+    }
+    let Some((stem, ext)) = fname.rsplit_once('.') else {
+        return false;
+    };
+    matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs")
+        && matches!(
+            stem,
+            "page"
+                | "layout"
+                | "route"
+                | "loading"
+                | "error"
+                | "not-found"
+                | "template"
+                | "default"
+                | "index"
+        )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

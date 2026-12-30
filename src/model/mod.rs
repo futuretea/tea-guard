@@ -101,7 +101,11 @@ pub fn ignore_matches_diag(ig: &IgnoreDirective, diag: &Diagnostic) -> bool {
     }
     match ig.target_line {
         Some(line) => line == diag.line,
-        None => diag.line <= 1 || diag.line == ig.comment_line + 1,
+        None => {
+            diag.line <= 1
+                || diag.line == ig.comment_line + 1
+                || ig.header_target_line == Some(diag.line)
+        }
     }
 }
 
@@ -128,6 +132,7 @@ impl fmt::Display for Severity {
 pub enum EngineKind {
     Graph,
     Size,
+    Clones,
     Pattern,
     Structure,
     Docs,
@@ -147,6 +152,7 @@ impl fmt::Display for EngineKind {
         match self {
             EngineKind::Graph => write!(f, "graph"),
             EngineKind::Size => write!(f, "size"),
+            EngineKind::Clones => write!(f, "clones"),
             EngineKind::Pattern => write!(f, "pattern"),
             EngineKind::Structure => write!(f, "structure"),
             EngineKind::Docs => write!(f, "docs"),
@@ -324,6 +330,10 @@ pub struct IgnoreDirective {
     /// `None` means file-header directive (applies to file-level diagnostics, line 0 or 1).
     /// `Some(n)` applies to diagnostics on 1-based line `n`.
     pub target_line: Option<usize>,
+    /// When `target_line` is `None` (file-header ignore), records the first code line if a
+    /// contiguous stack of standalone ignore comments reaches it directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_target_line: Option<usize>,
     pub rule_id: String,
     pub reason: String,
 }
@@ -489,6 +499,10 @@ fn is_zero(v: &usize) -> bool {
     *v == 0
 }
 
+fn default_complete_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckReport {
     pub schema_version: u32,
@@ -498,6 +512,10 @@ pub struct CheckReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope: Vec<String>,
     pub scanned_files: usize,
+    #[serde(default = "default_complete_true")]
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_engines: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub suppressed_count: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -507,4 +525,35 @@ pub struct CheckReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_digest: Option<String>,
     pub exit_code: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleInventoryEntry {
+    pub rule_id: String,
+    pub engine: EngineKind,
+    pub status: String,
+    pub severity: Severity,
+    pub locked: bool,
+    pub suppressible: bool,
+    pub source: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulesReport {
+    pub schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_path: Option<String>,
+    pub used_defaults: bool,
+    pub extends_defaults: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explain_query: Option<String>,
+    pub total: usize,
+    pub active_count: usize,
+    pub locked_count: usize,
+    pub rules: Vec<RuleInventoryEntry>,
 }

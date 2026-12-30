@@ -4,6 +4,24 @@ All notable changes to `tea-guard` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-v1.0 schema may evolve in minor releases).
 
+## [Unreleased]
+
+### Added
+
+- **Staged pre-commit check mode (`check --staged`)**: evaluates staged Git index blobs in memory against `HEAD` (ignoring unstaged working-tree edits, exiting `0` cleanly when nothing is staged, and failing fast with exit `2` if the active `tea-guard.yaml` has unstaged working-tree drift).
+- **Flexible CI gate flags & structured completeness (`check`)**: adds `--fail-on error|warn|none`, `--warning-exit-code <3-255>`, `-o/--output <PATH>`, `--no-inline-ignores` (pure in-memory suppression audit), `complete` / `skipped_engines` fields on JSON `CheckReport` (and `--format agent` summary when incomplete), and a structured JSON error envelope on exit `2` when `--format json` is requested.
+- **Cross-language AST structural clone detection (`clones` & `radar`)**: normalized bottom-up iterative Tree-sitter subtree hashing with maximal-family subsumption and a single-file multi-function guard across all 17 built-in grammars; surfaces `CLONE` groups automatically in `tea-guard report` (`radar.top_clones`, `clone_min_nodes`, `clone_min_lines`) and supports an opt-in diff-aware `clones` gate (`clones/duplicate-structure`, protected by `locked`).
+- **Offline dependency supply-chain hardening (`structure.package_hardening`)**: pure offline checks for `pnpm-workspace.yaml` hardening (`minimumReleaseAge`, `blockExoticSubdeps`, `trustPolicy: no-downgrade`) and unpinned/exotic `package.json` / `Cargo.toml` dependencies with self-expiring `allowlist` and `locked` protection.
+- **Rule inventory & explanation subcommand (`tea-guard rules`)**: read-only inspection of effective active, disabled, and locked rules (`--engine`, `--locked-only`, `--include-disabled`, `--explain <RULE_ID>`, `--format human|agent|json`).
+- **Official composite GitHub Action (`action.yml`) & PR comment renderer (`scripts/render-github-action-comment.mjs`)**: downloads SHA-256-verified prebuilt binaries, runs PR merge-base diff checks, publishes sticky PR summary comments + Job Summary, and optionally posts diff-hunk inline review comments (post-before-delete) and SARIF output.
+- **Agent Stop Hook & entropy remediation guides**: adds `skills/tea-guard/references/agent-hooks.md` (Claude Code / Cursor loop-guarded Stop hooks and `--staged` pre-commit hook) and `skills/tea-guard/references/entropy-remediation.md` (leverage-ranked `report` cleanup workflow).
+- **Verification & performance harnesses**: adds metamorphic invariance & pathological stress tests (`tests/invariance_fuzz.rs`), `--synthetic-stress` + `--max-regression-pct`/`--min-regression-ms` regression gating in `scripts/benchmark.mjs`, and packed npm tarball smoke verification (`scripts/smoke-npm-pack.mjs`).
+
+### Fixed
+
+- **Stacked `tea-guard:ignore` directives & near-miss hints**: consecutive standalone `tea-guard:ignore` comments above a code line (including file-header stacks above the first code line) now all bind to that target line, and near-miss suppressions append actionable hints to diagnostics.
+- **Type-only cycle filtering, `.gitattributes` & web route classification**: adds `graph.no_cycles[].ignore_type_only` to ignore compile-time TypeScript type-only import cycles, skips `linguist-generated` / `linguist-vendored` files declared in `.gitattributes`, and prevents Next.js/web routes like `app/tests/page.tsx` from being misclassified as test files.
+
 ## [0.12.1] - 2026-12-26
 
 ### Changed

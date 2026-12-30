@@ -28,6 +28,7 @@ graph:
         - name: engine
           paths:
             - "src/engine/class/**"
+            - "src/engine/clones/**"
             - "src/engine/co_change/**"
             - "src/engine/docs/**"
             - "src/engine/graph/**"
@@ -51,6 +52,7 @@ graph:
     - name: engine-mod-isolated
       from:
         - "src/engine/class/**"
+        - "src/engine/clones/**"
         - "src/engine/co_change/**"
         - "src/engine/docs/**"
         - "src/engine/graph/**"
@@ -117,6 +119,7 @@ pattern:
       paths:
         - "src/lang/**"
         - "src/engine/class/**"
+        - "src/engine/clones/**"
         - "src/engine/co_change/**"
         - "src/engine/docs/**"
         - "src/engine/graph/**"

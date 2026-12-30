@@ -23,6 +23,53 @@ pub fn scan_asset_files(
     attach_diff_sizes(repo_root, disk_sizes, budgets, diff_base_ref)
 }
 
+/// Scan asset byte sizes directly from the Git index (`--staged` mode), avoiding unborn-HEAD
+/// errors and ensuring unstaged working-tree asset edits do not leak into staged checks.
+pub fn scan_staged_asset_files(
+    repo_root: &Path,
+    extra_excludes: &[String],
+    budgets: &[AssetBudgetRule],
+) -> Result<Vec<AssetFileMeta>, AppError> {
+    let excluder = PathExcluder::new(extra_excludes)?;
+    let prefix = git::resolve_git_prefix(repo_root);
+    let commits_exist = git::has_commits(repo_root);
+    let base_tree = if commits_exist { "HEAD" } else { git::EMPTY_TREE_SHA };
+    let (added, modified) = collect_staged_changed_asset_paths(repo_root, base_tree, &prefix)?;
+    let index_paths = list_staged_index_paths(repo_root, &prefix, &excluder)?;
+    let budget_matcher = compile_budget_union(budgets);
+    let relevant: Vec<String> = index_paths
+        .iter()
+        .filter(|rel| budget_matcher.is_match(rel))
+        .cloned()
+        .collect();
+    let index_sizes = load_spec_blob_sizes(repo_root, ":0", &prefix, &relevant);
+    let mod_list: Vec<String> = relevant
+        .iter()
+        .filter(|rel| modified.contains(*rel))
+        .cloned()
+        .collect();
+    let base_sizes = if commits_exist {
+        load_spec_blob_sizes(repo_root, "HEAD", &prefix, &mod_list)
+    } else {
+        HashMap::new()
+    };
+
+    Ok(index_paths
+        .into_iter()
+        .map(|rel_path| {
+            let is_added = added.contains(&rel_path);
+            let is_mod = modified.contains(&rel_path);
+            let bytes = index_sizes.get(&rel_path).copied().unwrap_or(0);
+            AssetFileMeta {
+                base_bytes: if is_mod { base_sizes.get(&rel_path).copied() } else { None },
+                changed_in_diff: is_added || is_mod,
+                rel_path,
+                bytes,
+            }
+        })
+        .collect())
+}
+
 /// Load asset metadata for an explicit set of repo-relative target paths (used by `--files` mode).
 pub fn scan_target_asset_files(
     repo_root: &Path,
@@ -194,9 +241,96 @@ fn collect_changed_asset_paths(
     Ok((added, modified))
 }
 
+fn list_staged_index_paths(
+    repo_root: &Path,
+    prefix: &str,
+    excluder: &PathExcluder,
+) -> Result<Vec<String>, AppError> {
+    let mut args = vec!["-c", "core.quotePath=false", "ls-files", "--cached"];
+    if !prefix.is_empty() {
+        args.extend(["--", "."]);
+    }
+    let out = Command::new("git")
+        .args(&args)
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| AppError::Git(format!("git ls-files --cached failed: {e}")))?;
+    if !out.status.success() {
+        return Err(AppError::Git(format!(
+            "git ls-files --cached failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let mut paths: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| normalize_rel_path(l.trim()))
+        .filter(|rel| !rel.is_empty() && !excluder.is_excluded(rel))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+fn collect_staged_changed_asset_paths(
+    repo_root: &Path,
+    base_tree: &str,
+    prefix: &str,
+) -> Result<(HashSet<String>, HashSet<String>), AppError> {
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--cached",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--name-status",
+        "--no-renames",
+        "--diff-filter=AMT",
+        base_tree,
+        "--",
+    ];
+    if !prefix.is_empty() {
+        args.push(".");
+    }
+    let out = Command::new("git")
+        .args(&args)
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| AppError::Git(format!("git diff --cached --name-status failed: {e}")))?;
+    if !out.status.success() {
+        return Err(AppError::Git(format!(
+            "git diff --cached --name-status failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let mut added = HashSet::new();
+    let mut modified = HashSet::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut parts = line.splitn(2, '\t');
+        let status = parts.next().unwrap_or("").trim();
+        let Some(raw) = parts.next() else { continue };
+        let Some(rel) = git::strip_git_prefix(raw, prefix) else { continue };
+        if status.starts_with('A') || status.starts_with('T') {
+            added.insert(rel);
+        } else if status.starts_with('M') {
+            modified.insert(rel);
+        }
+    }
+    Ok((added, modified))
+}
+
 fn load_base_blob_sizes(
     repo_root: &Path,
     resolved_sha: &str,
+    prefix: &str,
+    rel_paths: &[String],
+) -> HashMap<String, u64> {
+    load_spec_blob_sizes(repo_root, resolved_sha, prefix, rel_paths)
+}
+
+fn load_spec_blob_sizes(
+    repo_root: &Path,
+    rev_spec: &str,
     prefix: &str,
     rel_paths: &[String],
 ) -> HashMap<String, u64> {
@@ -221,7 +355,7 @@ fn load_base_blob_sizes(
     std::thread::scope(|s| {
         s.spawn(move || {
             for rel in rel_paths {
-                if writeln!(stdin, "{resolved_sha}:{prefix}{rel}").is_err() {
+                if writeln!(stdin, "{rev_spec}:{prefix}{rel}").is_err() {
                     break;
                 }
             }

@@ -1,9 +1,11 @@
 mod frozen;
+mod package_hardening;
 #[cfg(test)]
 mod tests;
 mod workspace_deps;
 
 pub use frozen::run_frozen_paths;
+pub use package_hardening::run_package_hardening;
 pub use workspace_deps::run_workspace_deps;
 
 use crate::config::{StructureConfig, StructureDirOverride};

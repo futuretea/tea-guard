@@ -21,7 +21,7 @@ This document is the complete reference for `tea-guard.yaml`. Every configuratio
 | `extends` | list | `[]` | Repository-confined parent configs (string path or `{ path, sha256 }`). |
 | `extends_defaults` | bool | `true` | Inherit built-in `size` thresholds (`600/80/15/+30/+10`), diff-scoped `graph/no-cycles`, and default `pattern.presets`. |
 | `disable` | list of strings | `[]` | Exact rule IDs (e.g. `graph/no-cycles`, `pattern/no-empty-catch`), built-in preset names (e.g. `no-bare-to-throw`), `no-cycles`, or `size` (the only engine-level shorthand). |
-| `exclude` | list of globs | `[]` | Global repository-relative globs excluded from scanning (in addition to `.gitignore`). |
+| `exclude` | list of globs | `[]` | Global repository-relative globs excluded from scanning (in addition to `.gitignore` and `.gitattributes` `linguist-generated`/`linguist-vendored` attributes). |
 | `locked` | object | `{}` | Tamper-resistant governance lock rules for inherited configs. |
 | `baseline` | object | `{}` | External YAML baseline file for legacy findings. |
 | `governance` | object | `{}` | Anti-fake-green settings (`on_empty_rule`, `on_stale_ignore`, `on_stale_override`, `fixtures_dir`). |
@@ -35,6 +35,7 @@ This document is the complete reference for `tea-guard.yaml`. Every configuratio
 | `sql` | object | `{}` | Pure-static SQL DDL and migration contract gate. |
 | `class` | object | `{}` | Pure-Rust JVM `.class` bytecode architecture gate. |
 | `size` | object | enabled (`600/80/15`) | Diff-aware four-state file/function size and cyclomatic complexity ratchet. |
+| `clones` | object | disabled (`enabled: false`) | Pure-static cross-language AST structural clone gate (normalized bottom-up Tree-sitter subtree hashing with maximal-family subsumption). |
 | `pattern` | object | default presets | Built-in presets and custom regex / Tree-sitter query rules. |
 | `radar` | object | see [Radar](#radar) | Read-only Git and architecture entropy report tuning. |
 | `languages` | object | auto-detected | Per-language module/import resolution overrides. |
@@ -161,7 +162,7 @@ Cross-language static import graph enforcement. Single `*` does **not** cross `/
 - `no_relative_parent`: list of `{ paths, exclude, severity, why, hint }` forbidding `../` relative imports.
 - `layer_stacks`: list of `{ name, scope, exclude, allow_same_layer (default true), layers[] }`. Each layer defines `{ name, paths, can_import, allow_same_layer }` (per-layer `allow_same_layer` overrides stack default; omitting `can_import` allows importing the same or lower layers in list order).
 - `isolate`: list of `{ name, pattern, exclude, allow_shared, why }`. Use `src/features/*/**` (not `src/features/*`) so nested files match sibling isolation.
-- `no_cycles`: list of `{ name, paths, exclude, granularity: file | dir }`.
+- `no_cycles`: list of `{ name, paths, exclude, granularity: file | dir, ignore_type_only (default false) }`. Set `ignore_type_only: true` to exclude compile-time-only TypeScript `import type` edges from cycle detection.
 - `forbid_imports`: list of `{ name, from, except_from, to, symbols, ignore_type_only, transitive, severity, why, hint }`.
 - `no_unreachable`: list of `{ name, scope, exclude, entrypoints, ignore_test_importers (default true), severity, why, hint }`. Enforces reachability from outside `scope` and declared `entrypoints` (catching isolated files, mutually-importing dead islands, and test-only modules when `ignore_test_importers: true`).
 
@@ -220,11 +221,13 @@ primitives:
 
 Directory hygiene, retired-path tombstones, and opt-in monorepo workspace dependency governance.
 
-Fields: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths`, `frozen_paths`, `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, `overrides` (`{ path, max_files, max_subdirs }`), and `workspace_deps` (`{ enabled, check_version_drift, require_catalog, exclude_workspaces, allowlist, severity }`).
+Fields: `paths`, `exclude`, `forbid_dir_names`, `forbid_paths`, `frozen_paths`, `max_files_per_dir`, `max_subdirs_per_dir`, `max_depth`, `overrides` (`{ path, max_files, max_subdirs }`), `workspace_deps` (`{ enabled, check_version_drift, require_catalog, exclude_workspaces, allowlist, severity }`), and `package_hardening` (`{ enabled, pnpm_min_release_age_minutes, require_pnpm_block_exotic_subdeps, require_pnpm_trust_policy, forbid_exotic_deps, allowlist, severity }`).
 
 - `frozen_paths` (`[{ name, paths, exclude, allow_delete (default true), severity, why, hint }]`) enforces read-only freeze gates in `--diff` mode (`structure/frozen-path/<name>`): untouched retired files pass, adding or modifying frozen paths fails, and deletions pass by default unless `allow_delete: false`.
 
 - `workspace_deps` (opt-in, `enabled: false` by default) checks repository-root JS/TS workspaces (`pnpm-workspace.yaml` `catalog`/`catalogs` + `package.json#workspaces`) and repository-root Rust Cargo workspaces (`[workspace]` + `[workspace.dependencies]`) purely in-memory, emitting `structure/workspace-dep-drift`, `structure/workspace-dep-catalog`, and self-expiring `structure/workspace-dep-stale-allowlist`.
+
+- `package_hardening` (opt-in, `enabled: false` by default) performs pure offline supply-chain hardening checks: verifies `pnpm-workspace.yaml` settings (`minimumReleaseAge` >= `pnpm_min_release_age_minutes` default `10080` [7 days; `0` disables], `blockExoticSubdeps` not `false`, `trustPolicy: no-downgrade`), and flags unpinned/exotic `package.json` (`git+`, `git://`, `git@`, `github:`, `gitlab:`, `bitbucket:`, `http(s)://`, `*`, `latest`, and unpinned `npm:<pkg>` / `npm:<pkg>@latest|*` aliases) and `Cargo.toml` (`dependencies`, `dev-dependencies`, `build-dependencies`, `workspace.dependencies`, and `target.<cfg>.*dependencies`: git deps without a 7–40 hex commit `rev` SHA, wildcard `*`) dependencies (`structure/pnpm-minimum-release-age`, `structure/pnpm-exotic-subdeps`, `structure/pnpm-trust-policy`, `structure/exotic-dependency`, and self-expiring `structure/package-hardening-stale-allowlist`).
 
 ```yaml
 structure:
@@ -423,6 +426,31 @@ Diff-aware four-state ratchet with optional dual warning/error thresholds (`0 < 
 | `overrides` | `[]` | Per-path threshold overrides (`{ paths, warn_*, max_*, legacy_* }`). |
 | `asset_budgets` | `[]` | Diff-aware byte size ratchets for binary/static assets (`{ name, paths, exclude, max_bytes, warn_bytes, severity, why, hint }`). In `--diff` mode, shrinking an already-oversized asset passes while adding or growing past `max_bytes` fails. |
 
+### `clones`
+
+Opt-in pure-static cross-language AST structural clone gate (`clones/duplicate-structure`), using normalized bottom-up Tree-sitter subtree hashing (normalizing identifiers and literals while preserving control-flow structure and operators), maximal-family subsumption, and a single-file multi-function guard. Protected monotonically by `locked`.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `false` | Enable structural clone enforcement in `tea-guard check` (note: read-only `tea-guard report` surfaces clones automatically via `radar.top_clones`). |
+| `paths` | `["**/*"]` | Target source globs. |
+| `exclude` | `[]` | Excluded globs. |
+| `exclude_tests` | `true` | Skip detected test files. |
+| `min_nodes` | `30` | Minimum named AST nodes in a candidate subtree (`>= 1`). |
+| `min_lines` | `6` | Minimum line span of a candidate subtree (`>= 1`). |
+| `min_occurrences` | `2` | Minimum matching sites required to report a clone group (`>= 2`). |
+| `diff_new_only` | `true` | In `--diff`/`--staged` mode, only flag clone groups touching changed lines. |
+| `severity` | `error` | Diagnostic severity (`error` \| `warn` \| `info`). |
+| `why` / `hint` | none | Optional custom rationale and remediation guidance. |
+
+```yaml
+clones:
+  enabled: true
+  min_nodes: 30
+  min_lines: 6
+  diff_new_only: true
+```
+
 ### `pattern`
 
 - **Built-in `presets`**:
@@ -480,6 +508,9 @@ Tuning options for read-only `tea-guard report`.
 | `top_bypasses` | `10` | Max bypass candidates shown. |
 | `top_dirs` | `10` | Max directory fan-in/fan-out and `REVERT_HOTSPOT` entries shown. |
 | `top_todos` | `10` | Max directory TODO/FIXME/HACK/XXX entries shown. |
+| `top_clones` | `10` | Max cross-language AST structural `CLONE` groups shown (`0` disables clone extraction in `report`). |
+| `clone_min_nodes` | `30` | Minimum named AST nodes per clone fragment in `report` (`>= 1`). |
+| `clone_min_lines` | `6` | Minimum line span per clone fragment in `report` (`>= 1`). |
 
 ---
 

@@ -6,6 +6,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 mod snapshots;
+mod staged;
+
+pub(crate) use staged::EMPTY_TREE_SHA;
+pub use staged::{check_staged_config_divergence, load_staged_snapshot, StagedSnapshot};
 
 pub fn is_git_repo(repo_root: &Path) -> bool {
     let out = Command::new("git")

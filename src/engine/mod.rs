@@ -1,4 +1,5 @@
 pub mod class;
+pub mod clones;
 pub mod co_change;
 pub mod docs;
 pub mod graph;

@@ -116,6 +116,7 @@ fn no_cycles_finds_shortest_cycle_including_go_packages_dir_granularity_and_diff
             paths: vec!["**/*".into()],
             exclude: vec![],
             granularity: CycleGranularity::File,
+            ignore_type_only: false,
             from_default: true,
         }],
         ..Default::default()
@@ -138,6 +139,7 @@ fn no_cycles_finds_shortest_cycle_including_go_packages_dir_granularity_and_diff
             paths: vec!["web/src/**".into()],
             exclude: vec!["**/*.test.ts".into()],
             granularity: CycleGranularity::Dir,
+            ignore_type_only: false,
             from_default: false,
         }],
         ..Default::default()

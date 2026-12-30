@@ -16,7 +16,7 @@ In fast-moving and AI-assisted repositories, prose rules (`AGENTS.md`, `REVIEW.m
 
 ## Core Guarantees
 
-1. **Zero external runtime for built-in engines**: `graph`, `structure`, `docs`, `co_change`, `openapi`, `sql`, `class`, `size`, `pattern`, and `radar` run purely via embedded Tree-sitter grammars, static parsers (`sqlparser`, `ristretto_classfile`), and local filesystem/Git metadata.
+1. **Zero external runtime for built-in engines**: `graph`, `structure`, `docs`, `co_change`, `sync`, `openapi`, `sql`, `class`, `size`, `clones`, `pattern`, and `radar` run purely via embedded Tree-sitter grammars, static parsers (`sqlparser`, `ristretto_classfile`), and local filesystem/Git metadata.
 2. **Fail-closed external plugin trust**: External commands declared in `tea-guard.yaml` are never executed silently. They require explicit local authorization (`tea-guard trust`), pinned CI allowlisting (`--trust-plugin <id>=<sha256>` / `TEA_GUARD_TRUSTED_PLUGINS`), or unconditional opt-in (`--trust-plugins`).
 3. **Zero-config defaults**: Running `tea-guard check` in any repository without `tea-guard.yaml` enables built-in diff-aware ratchets, new-cycle detection, and high-confidence test/code smell presets.
 4. **Conservative on static blind spots**: Dynamic imports, unresolved internal wildcard imports, and Go dot-imports never cause false-positive failures in `check`; they are tracked in `--verbose` and `report` (external JVM wildcard imports emit external edges so `forbid_imports` cannot be bypassed).
@@ -64,7 +64,7 @@ This repository ships a standalone Agent Skill at [skills/tea-guard/SKILL.md](sk
 npx skills add futuretea/tea-guard --skill tea-guard -g
 ```
 
-The skill also ships an offline [tea-guard.yaml configuration reference](skills/tea-guard/references/configuration.md), a pure-inspection [diff reuse review guide](skills/tea-guard/references/reuse-review.md) (zero extra runtime dependencies) to audit newly added helpers against repository wrappers, version-checked stdlib APIs, and declared dependencies, plus optional mutation testing guides and scripts for
+The skill also ships an offline [tea-guard.yaml configuration reference](skills/tea-guard/references/configuration.md), a pure-inspection [diff reuse review guide](skills/tea-guard/references/reuse-review.md) (zero extra runtime dependencies) to audit newly added helpers against repository wrappers, version-checked stdlib APIs, and declared dependencies, [coding-agent Stop Hook & pre-commit recipes](skills/tea-guard/references/agent-hooks.md), a [leverage-ranked entropy remediation workflow](skills/tea-guard/references/entropy-remediation.md), plus optional mutation testing guides and scripts for
 [Go](skills/tea-guard/references/go-mutation.md) and
 [TypeScript with Vitest](skills/tea-guard/references/ts-mutation.md).
 The command installs the skill outside the target, in your user profile.
@@ -85,6 +85,9 @@ tea-guard init
 
 # Run read-only entropy report (always exits 0 when config is valid)
 tea-guard report --format human
+
+# List or explain effective, disabled, and locked rules
+tea-guard rules --format human
 
 # Run pure-static pass/fail rule self-tests (requires fixtures under .tea-guard/tests/<rule_id>/{pass,fail})
 tea-guard test
@@ -160,17 +163,19 @@ size:
 
 | Command | Purpose |
 |---------|---------|
-| `tea-guard check [--diff <rev\|base...> \| --all] [--scope <path\|glob>] [--files <path>...] [--write-baseline \| --prune-baseline] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | Enforce rules. Defaults to `--diff HEAD` in Git repos with commits (supports merge-base `--diff <base>...` / `<base>...HEAD`); falls back to `--all` with a note if no Git commits exist. `--scope` keeps full-repo graph context while filtering diagnostics to target paths/globs; `--files` runs fast file-local checks (`size`, `pattern`, `docs`) ideal for hooks; `--write-baseline` and `--prune-baseline` force full-repo scans and conflict with `--diff`, `--scope`, and `--files` (`--prune-baseline` strictly removes fixed/duplicate entries without adding new violations). |
+| `tea-guard check [--diff <rev\|base...> \| --all \| --staged] [--scope <path\|glob>] [--files <path>...] [--fail-on error\|warn\|none] [--warning-exit-code <3-255>] [--no-inline-ignores] [-o, --output <path>] [--write-baseline \| --prune-baseline] [--format human\|agent\|json\|github\|sarif] [--trust-plugin <id>=<sha256>] [--trust-plugins] [--verbose]` | Enforce rules. Defaults to `--diff HEAD` in Git repos with commits (supports merge-base `--diff <base>...` / `<base>...HEAD`); falls back to `--all` with a note if no Git commits exist. `--staged` checks Git index blobs against `HEAD` for pre-commit hooks (ignoring unstaged edits and aborting on unstaged config drift); `--scope` keeps full-repo graph context while filtering diagnostics; `--files` runs fast file-local checks (`size`, `pattern`, `docs`, marking `complete: false` in JSON); `--fail-on` / `--warning-exit-code` customize CI gating; `--no-inline-ignores` audits suppressed debt in memory without touching files; `-o/--output` writes the report to disk. `--write-baseline` and `--prune-baseline` force full-repo scans and conflict with `--diff`, `--staged`, `--scope`, `--files`, and `--no-inline-ignores`. |
+| `tea-guard rules [--engine <name>] [--locked-only] [--include-disabled] [--explain <rule_id>] [--format human\|agent\|json]` | List and explain active, disabled, and locked rules after `extends`, `extends_defaults`, and presets are resolved (read-only, never executes external plugins). |
 | `tea-guard test [--fixtures <dir>] [--rule <rule_id>] [--scan-repo] [--sample-limit <n>] [--format human\|agent\|json]` | Run pure-static, in-process `pass/` and `fail/` self-verification fixture suites against configured rules and baselines (never executes external plugins). Use `--rule` to run selected rule cases and `--scan-repo` to report existing repo violation counts and samples. |
-| `tea-guard report [--scope <path\|glob>] [--format human\|agent\|json\|html] [-o, --output <path>] [--open] [--exclude-tests] [--verbose]` | Read-only entropy radar (hotspots, directory fix-streak alerts, file growth, directory structure topology, directory fan-in/fan-out and cycle clusters, comment TODO/FIXME/HACK/XXX aggregation, baseline debt counts, zombie rules, orphan modules, stale ignores/overrides, ignores, unresolved imports). `--format html` emits a self-contained offline layered thermal architecture scan (use `--open` to launch in the default browser — requires `--format html`, exits `2` otherwise — or `-o, --output <path>` to save). Never executes external plugins. |
+| `tea-guard report [--scope <path\|glob>] [--format human\|agent\|json\|html] [-o, --output <path>] [--open] [--exclude-tests] [--verbose]` | Read-only entropy radar (hotspots, directory fix-streak alerts, revert hotspots, file growth, cross-language AST structural clones, hidden co-changes, directory structure topology, directory fan-in/fan-out and cycle clusters, comment TODO/FIXME/HACK/XXX aggregation, baseline debt counts, zombie rules, orphan modules, stale ignores/overrides, ignores, unresolved imports). `--format html` emits a self-contained offline layered thermal architecture scan (use `--open` to launch in the default browser — requires `--format html`, exits `2` otherwise — or `-o, --output <path>` to save). Never executes external plugins. |
 | `tea-guard trust` | Record SHA-256 trust fingerprints for the current repository's configured plugins in the user trust ledger (`0600` atomic JSON, outside the repo). |
 | `tea-guard init [--force] [--minimal]` | Auto-detect the repository (languages, tests, docs, TSX views, SQL migrations & dialect, OpenAPI 3.x specs) and write a ready-to-pass `tea-guard.yaml` (or static template with `--minimal`). Fails with exit code `2` if `tea-guard.yaml` already exists unless `--force` is passed. |
 
 | Exit Code | Meaning |
 |-----------|---------|
-| `0` | Clean `check` (no `error` diagnostics), all `test` fixtures passed, or valid `report` / `trust` / `init`. |
-| `1` | One or more `error` diagnostics (including untrusted plugins `plugin/untrusted`, malformed `meta/invalid-ignore`, locked/baseline governance errors) or failing `tea-guard test` fixtures. |
-| `2` | Configuration/YAML/schema/inheritance/baseline error, `locked` policy violation, invalid glob/regex/Tree-sitter query/`--diff` ref, missing fixtures dir or unmatched `--rule`, `--open` with non-HTML format, plugin `cwd` escape, plugin timeout, or broken plugin JSON protocol. |
+| `0` | Clean `check` (or `--fail-on none` with no unsuppressible security/governance errors), all `test` fixtures passed, or valid `report` / `rules` / `trust` / `init`. |
+| `1` | Failing diagnostics per `--fail-on` (default `error`), any unsuppressible security/governance/strict-bytecode error (even under `--fail-on none`: e.g. `plugin/untrusted`, `meta/invalid-ignore`, `meta/locked-*`, `meta/baseline-*`), or failing `tea-guard test` fixtures. |
+| `2` | Configuration/YAML/schema/inheritance/baseline error, `locked` policy violation, unstaged config drift in `--staged`, invalid glob/regex/Tree-sitter query/`--diff` ref/`--warning-exit-code`, missing fixtures dir or unmatched `--rule`/`--explain`, `--open` with non-HTML format, plugin `cwd` escape, plugin timeout, or broken plugin JSON protocol (emits a JSON error envelope on stdout/output file when `--format json`). |
+| `3–255` | Optional custom warning-only exit code when `--warning-exit-code <N>` is passed and no error occurred. |
 
 ## Configuration Overview (`tea-guard.yaml`)
 
@@ -183,7 +188,22 @@ size:
 | **Top-level & Governance** | `version`, `extends_defaults`, `disable`, `exclude`, `extends`, `locked`, `baseline`, `governance` | Built-in defaults (`size` 600/80/15, diff `graph/no-cycles`, default presets), global path excludes, list-based offline `extends` (with optional `sha256`), monotonic `locked` policies, fingerprint-keyed `baseline`, `on_empty_rule`, and `tea-guard test` fixture settings ([reference](docs/configuration.md#governance-inheritance--baseline)). |
 | **Architecture & Hygiene** | `graph`, `primitives`, `structure`, `docs`, `co_change` | Multi-scope `layer_stacks` (with stack/per-layer `allow_same_layer`), sibling `isolate`, `file`/`dir` cycles, transitive `forbid_imports`, `no_relative_parent`, single-entry safe `primitives`, directory caps/tombstones, Markdown path/link & local-path leak checks, and diff-mode sync contracts ([reference](docs/configuration.md#architecture--hygiene-engines)). |
 | **Static Contracts & Bytecode** | `openapi`, `sql`, `class` | Pure-static OpenAPI 3.0/3.1 contract checks (`groups`, local `$ref`), SQL DDL/migration replay (`generic`/`postgresql`/`mysql`/`sqlite`, `safe`/`recommended` presets, online-DDL & snapshot drift), and pure-Rust JVM `.class` bytecode architecture rules ([reference](docs/configuration.md#static-contract--bytecode-engines)). |
-| **Size, Pattern, Radar & Languages** | `size`, `pattern`, `radar`, `languages` | Four-state diff size/complexity ratchet with dual `warn_*`/`max_*` thresholds, default + opt-in `no-bare-todo` presets, CST-masked/multiline regex & Tree-sitter query rules, Git entropy `radar` tuning, and per-language resolver overrides (`tsconfig`, `go_mod`, `source_roots`, `module_roots`, `include_dirs`) ([reference](docs/configuration.md#size-pattern--radar)). |
+| **Size, Clones, Pattern, Radar & Languages** | `size`, `clones`, `pattern`, `radar`, `languages` | Four-state diff size/complexity ratchet with dual `warn_*`/`max_*` thresholds, cross-language AST structural clone gate (`clones`), default + opt-in `no-bare-todo` presets, CST-masked/multiline/scoped regex & Tree-sitter query rules, Git + clone entropy `radar` tuning, and per-language resolver overrides (`tsconfig`, `go_mod`, `source_roots`, `module_roots`, `include_dirs`) ([reference](docs/configuration.md#size-pattern--radar)). |
+
+## GitHub Action (`action.yml`)
+
+This repository ships a composite GitHub Action at [action.yml](action.yml) that downloads a SHA-256-verified prebuilt release binary, runs PR merge-base diff checks (`--diff <base>...HEAD`), posts/updates a sticky PR summary comment (with `#L` links, collapsible warnings, and job summary), and optionally posts diff-hunk inline review comments or SARIF output:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- uses: futuretea/tea-guard@vX.Y.Z # pin a release tag shipping action.yml
+  with:
+    fail-on: error
+    comment: true
+    review-comments: false
+```
 
 ## Inline Suppression (`tea-guard:ignore`)
 
@@ -198,6 +218,7 @@ import { bridge } from "@/server/bridge";
 expect(() => run()).toThrow(); // tea-guard:ignore pattern/no-bare-to-throw -- inline comment binds to the same line
 ```
 
+- Stacked standalone `tea-guard:ignore` comments directly above the same code line all bind to that target line; near-miss suppressions (wrong rule ID on the same line, or matching rule ID 1–3 lines above) append a diagnostic hint.
 - Missing `rule_id` or `-- <reason>` emits an unsuppressible `meta/invalid-ignore` error.
 - Security, governance, and strict-bytecode integrity rules (`plugin/untrusted`, `meta/invalid-ignore`, `meta/locked-*`, `meta/baseline-*`, `error`-level `meta/empty-rule-match`, and strict-bytecode `class/*`) can **never** be suppressed — see [SECURITY.md](SECURITY.md#security-model) for the full list.
 

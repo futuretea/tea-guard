@@ -34,7 +34,7 @@ pub(super) fn load(
     }
 }
 
-fn read_batch(repo_root: &Path, specs: &[String]) -> io::Result<Vec<Option<String>>> {
+pub(super) fn read_batch(repo_root: &Path, specs: &[String]) -> io::Result<Vec<Option<String>>> {
     let mut child = super::spawn_blob_batch(repo_root)?;
     let replies = {
         let mut stdin = child.stdin.take().expect("piped git stdin");

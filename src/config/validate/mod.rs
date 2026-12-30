@@ -7,8 +7,8 @@ pub(crate) use sql::validate_sql;
 pub(crate) use sync::{validate_frozen_paths, validate_sync};
 
 use crate::config::schema::{
-    validate_glob, validate_globs, CoChangeRule, DocsConfig, PluginConfig, RadarConfig, SizeConfig,
-    StructureConfig, MAX_PLUGIN_TIMEOUT_MS,
+    validate_glob, validate_globs, ClonesConfig, CoChangeRule, DocsConfig, PluginConfig,
+    RadarConfig, SizeConfig, StructureConfig, MAX_PLUGIN_TIMEOUT_MS,
 };
 use crate::model::AppError;
 use regex::Regex;
@@ -140,6 +140,27 @@ fn validate_asset_budgets(rules: &[crate::config::schema::AssetBudgetRule]) -> R
     Ok(())
 }
 
+pub(crate) fn validate_clones(clones: &ClonesConfig) -> Result<(), AppError> {
+    if clones.paths.is_empty() {
+        return Err(AppError::Config("`clones.paths` must not be empty".into()));
+    }
+    validate_globs("clones.paths", &clones.paths)?;
+    validate_globs("clones.exclude", &clones.exclude)?;
+    if clones.min_nodes == 0 {
+        return Err(AppError::Config("`clones.min_nodes` must be >= 1".into()));
+    }
+    if clones.min_lines == 0 {
+        return Err(AppError::Config("`clones.min_lines` must be >= 1".into()));
+    }
+    if clones.min_occurrences < 2 {
+        return Err(AppError::Config(format!(
+            "`clones.min_occurrences` must be >= 2, got {}",
+            clones.min_occurrences
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_structure(structure: &StructureConfig) -> Result<(), AppError> {
     validate_globs("structure.paths", &structure.paths)?;
     validate_globs("structure.exclude", &structure.exclude)?;
@@ -181,6 +202,13 @@ pub(crate) fn validate_structure(structure: &StructureConfig) -> Result<(), AppE
         if item.trim().is_empty() {
             return Err(AppError::Config(format!(
                 "`structure.workspace_deps.allowlist[{i}]` must not be empty"
+            )));
+        }
+    }
+    for (i, item) in structure.package_hardening.allowlist.iter().enumerate() {
+        if item.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "`structure.package_hardening.allowlist[{i}]` must not be empty"
             )));
         }
     }
@@ -410,6 +438,12 @@ pub(crate) fn validate_radar(radar: &RadarConfig) -> Result<(), AppError> {
             "`radar.co_change_min_confidence_pct` must be in 1..=100, got {}",
             radar.co_change_min_confidence_pct
         )));
+    }
+    if radar.clone_min_nodes == 0 {
+        return Err(AppError::Config("`radar.clone_min_nodes` must be >= 1".into()));
+    }
+    if radar.clone_min_lines == 0 {
+        return Err(AppError::Config("`radar.clone_min_lines` must be >= 1".into()));
     }
     for (i, pat) in radar.ignore_commit_patterns.iter().enumerate() {
         if pat.is_empty() {
