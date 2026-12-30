@@ -71,16 +71,14 @@ fn passes_single_file_guard(sites: &[&CloneFragment]) -> bool {
     distinct_roots.len() >= 2
 }
 
-fn is_subsumed(
-    sites: &[&CloneFragment],
+fn site_is_subsumed(
+    site: &CloneFragment,
     accepted_by_file: &HashMap<&str, Vec<(usize, usize)>>,
 ) -> bool {
-    sites.iter().all(|s| {
-        accepted_by_file.get(s.file.as_str()).is_some_and(|spans| {
-            spans
-                .iter()
-                .any(|&(as_, ae)| as_ <= s.start_byte && s.end_byte <= ae)
-        })
+    accepted_by_file.get(site.file.as_str()).is_some_and(|spans| {
+        spans
+            .iter()
+            .any(|&(as_, ae)| as_ <= site.start_byte && site.end_byte <= ae)
     })
 }
 
@@ -138,6 +136,7 @@ fn fragment_eligible(
 
 fn subsume_and_sort_families(
     mut families: Vec<CandidateFamily<'_>>,
+    min_occurrences: usize,
     max_groups: usize,
 ) -> Vec<CloneGroup> {
     families.sort_by(|a, b| {
@@ -150,17 +149,21 @@ fn subsume_and_sort_families(
     let mut accepted_by_file: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     let mut groups: Vec<CloneGroup> = Vec::new();
     for fam in families {
-        if is_subsumed(&fam.sites, &accepted_by_file) {
+        let remaining: Vec<&CloneFragment> = fam
+            .sites
+            .into_iter()
+            .filter(|s| !site_is_subsumed(s, &accepted_by_file))
+            .collect();
+        if remaining.len() < min_occurrences || !passes_single_file_guard(&remaining) {
             continue;
         }
-        for s in &fam.sites {
+        for s in &remaining {
             accepted_by_file
                 .entry(s.file.as_str())
                 .or_default()
                 .push((s.start_byte, s.end_byte));
         }
-        let occurrences = fam
-            .sites
+        let occurrences = remaining
             .into_iter()
             .map(|s| CloneOccurrence {
                 file: s.file.clone(),
@@ -204,7 +207,11 @@ pub fn detect_clone_groups(
     let include = compile_optional_glob_set(opts.paths, "clones.paths")?;
     let exclude = compile_optional_glob_set(opts.exclude, "clones.exclude")?;
     let families = collect_candidate_families(fragments, opts, include.as_ref(), exclude.as_ref());
-    Ok(subsume_and_sort_families(families, opts.max_groups))
+    Ok(subsume_and_sort_families(
+        families,
+        opts.min_occurrences,
+        opts.max_groups,
+    ))
 }
 
 /// Enforce configured `clones` gate, honoring `diff_new_only` in diff/staged mode.

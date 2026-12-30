@@ -96,17 +96,53 @@ fn is_generated_header_comment(trimmed: &str) -> bool {
 
 fn is_generated_source_file(rel_path: &str, src: &str) -> bool {
     let lower_path = rel_path.to_ascii_lowercase();
-    if GENERATED_FILE_SUFFIXES
-        .iter()
-        .any(|sfx| lower_path.ends_with(sfx))
+    let file_name = lower_path.rsplit('/').next().unwrap_or(&lower_path);
+    if file_name.starts_with("zz_generated.")
+        || GENERATED_FILE_SUFFIXES
+            .iter()
+            .any(|sfx| lower_path.ends_with(sfx))
     {
         return true;
     }
-    src.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .take(5)
-        .any(is_generated_header_comment)
+    has_generated_preamble_comment(src)
+}
+
+/// Scan the leading comment preamble (up to 40 lines, including Apache/MIT `/* ... */`
+/// license blocks) for standard generated-code markers, stopping at the first code line.
+fn has_generated_preamble_comment(src: &str) -> bool {
+    let mut in_block = false;
+    for raw_line in src.lines().take(40) {
+        let t = raw_line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if in_block {
+            if is_generated_header_comment(&format!("* {t}")) {
+                return true;
+            }
+            if t.contains("*/") {
+                in_block = false;
+            }
+            continue;
+        }
+        if t.starts_with("/*") {
+            if is_generated_header_comment(t) {
+                return true;
+            }
+            if !t.contains("*/") {
+                in_block = true;
+            }
+            continue;
+        }
+        if t.starts_with("//") || t.starts_with('#') || t.starts_with("--") {
+            if is_generated_header_comment(t) {
+                return true;
+            }
+            continue;
+        }
+        break;
+    }
+    false
 }
 
 fn is_behavioral_kind(kind: &str) -> bool {
