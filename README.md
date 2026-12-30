@@ -198,7 +198,7 @@ This repository ships a composite GitHub Action at [action.yml](action.yml) that
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0
-- uses: futuretea/tea-guard@vX.Y.Z # pin a release tag shipping action.yml
+- uses: futuretea/tea-guard@v0.13.0
   with:
     fail-on: error
     comment: true
