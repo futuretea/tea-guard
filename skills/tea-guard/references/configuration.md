@@ -20,7 +20,7 @@ Complete offline schema reference for `tea-guard.yaml` (`version: 1`). Every sec
 | `governance` | object | `{}` | Anti-fake-green gates (`on_empty_rule`, `on_stale_ignore`, `on_stale_override`, `fixtures_dir`). |
 | `primitives` | list | `[]` | Single-entry safe primitive locks. |
 | `graph` | object | `{}` | Cross-language static import graph rules. |
-| `structure` | object | `{}` | Directory caps/tombstones and monorepo `workspace_deps`. |
+| `structure` | object | `{}` | Directory caps/tombstones, `frozen_paths`, monorepo `workspace_deps`, and offline `package_hardening`. |
 | `docs` | object | `{}` | Broken path/link, local-path leak, CJK bold, and symbol `coverage` checks. |
 | `co_change` | list | `[]` | Diff-mode cross-file synchronization contracts. |
 | `sync` | object | `{}` | Deterministic content `mirrors` and structured `key_parity` gates. |
@@ -151,7 +151,7 @@ List of `{ id, when, exclude, when_matching, require, require_all: false, severi
 
 ### `clones`
 
-- Fields: `enabled: false`, `paths: ["**/*"]`, `exclude: []`, `exclude_tests: true`, `min_nodes: 30` (`>= 1`), `min_lines: 6` (`>= 1`), `min_occurrences: 2` (`>= 2`), `diff_new_only: true`, `severity: error`, `why`, `hint`. Emits `clones/duplicate-structure` (monotonically protected by `locked`).
+- Fields: `enabled: false`, `paths: ["**/*"]`, `exclude: []`, `exclude_tests: true`, `min_nodes: 30` (`>= 1`), `min_lines: 6` (`>= 1`), `min_occurrences: 2` (`>= 2`), `diff_new_only: true`, `severity: error`, `why`, `hint`. Emits `clones/duplicate-structure` (monotonically protected by `locked`); automatically skips static data tables, import blocks, and auto-generated codegen files (`*.pb.go`, `*_pb2.py`, `zz_generated.*`, standard generated preamble headers) and subsumes nested overlaps per site.
 
 ### `pattern`
 
@@ -189,7 +189,7 @@ languages:
 
 List of `{ id, argv: ["cmd", "arg"], cwd: ".", protocol: exit-code|json, timeout_ms: 30000 }` (`timeout_ms` in `1..=300000`; `cwd` must stay inside repo root).
 - Fail-closed: never run `tea-guard trust` or `--trust-plugins` without explicit user approval.
-- Env passed to plugins: `TEA_GUARD_REPO_ROOT`, `TEA_GUARD_MODE` (`diff`|`all`), `TEA_GUARD_DIFF_BASE`, `TEA_GUARD_CHANGED_FILES_FILE`.
+- Env passed to plugins: `TEA_GUARD_REPO_ROOT`, `TEA_GUARD_MODE` (`diff`|`staged`|`all`), `TEA_GUARD_DIFF_BASE`, `TEA_GUARD_CHANGED_FILES_FILE`.
 - `json` protocol expects exit `0`/`1` and stdout JSON array of `{ file, message, line?, severity?, rule_id?, why?, hint? }`.
 
 ---
@@ -202,4 +202,4 @@ List of `{ id, argv: ["cmd", "arg"], cwd: ".", protocol: exit-code|json, timeout
 expect(() => run()).toThrow(); // tea-guard:ignore pattern/no-bare-to-throw -- intentional (same line)
 ```
 
-Missing `rule_id` or `-- <reason>` emits unsuppressible `meta/invalid-ignore`. Never suppress security, governance, or strict-bytecode integrity rules.
+Missing `rule_id` or `-- <reason>` emits unsuppressible `meta/invalid-ignore`. Stacked standalone `tea-guard:ignore` comments directly above a code line all bind to that line, and near-miss ignores attach a hint (unless the rule is locked under `locked.forbid_inline_ignore`). Never suppress security, governance, or strict-bytecode integrity rules.
