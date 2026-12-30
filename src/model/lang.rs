@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 const TEST_FILE_SUFFIXES: &[&str] = &[
     "_test.go",
     "_test.py",
+    "_tests.py",
     "_test.rs",
+    "_tests.rs",
     "_test.c",
     "_test.cc",
     "_test.cpp",
@@ -69,7 +71,7 @@ pub fn is_test_path(rel_path: &str) -> bool {
         || (norm.split('/').any(|seg| {
             matches!(
                 seg,
-                "tests" | "Tests" | "__tests__" | "testdata" | "spec"
+                "tests" | "Tests" | "__tests__" | "__fixtures__" | "__mocks__" | "testdata" | "spec"
             )
         }) && !is_web_route_under_tests(&norm, fname))
 }
@@ -77,9 +79,12 @@ pub fn is_test_path(rel_path: &str) -> bool {
 fn is_web_route_under_tests(norm: &str, fname: &str) -> bool {
     let segs: Vec<&str> = norm.split('/').collect();
     if segs.len() < 3
-        || segs
-            .iter()
-            .any(|&s| matches!(s, "__tests__" | "testdata" | "spec" | "Tests"))
+        || segs.iter().any(|&s| {
+            matches!(
+                s,
+                "__tests__" | "__fixtures__" | "__mocks__" | "testdata" | "spec" | "Tests"
+            )
+        })
     {
         return false;
     }

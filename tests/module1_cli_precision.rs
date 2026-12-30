@@ -250,9 +250,12 @@ graph:
     fs::write(repo.path().join("src/gen/big.ts"), "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\n").unwrap();
     // Next.js route under app/tests/page.tsx is NOT a test file -> must trigger size/file-lines!
     fs::write(repo.path().join("src/app/tests/page.tsx"), "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\n").unwrap();
-    // Fixture under tests/app/tests/page.tsx IS a test file -> must be excluded by exclude_tests: true!
+    // Fixture under tests/app/tests/page.tsx, __fixtures__, __mocks__, and *_tests.rs ARE test files
     fs::create_dir_all(repo.path().join("tests/app/tests")).unwrap();
     fs::write(repo.path().join("tests/app/tests/page.tsx"), "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\n").unwrap();
+    fs::create_dir_all(repo.path().join("src/__fixtures__")).unwrap();
+    fs::write(repo.path().join("src/__fixtures__/sample.ts"), "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\n").unwrap();
+    fs::write(repo.path().join("src/stack_tests.rs"), "fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\n").unwrap();
 
     let out = common::run_cli(repo.path(), cfg_dir.path(), &["check", "--all", "--format", "json"]);
     assert_eq!(out.status.code(), Some(1), "stdout: {}", String::from_utf8_lossy(&out.stdout));

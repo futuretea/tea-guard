@@ -428,7 +428,7 @@ Diff-aware four-state ratchet with optional dual warning/error thresholds (`0 < 
 
 ### `clones`
 
-Opt-in pure-static cross-language AST structural clone gate (`clones/duplicate-structure`), using normalized bottom-up Tree-sitter subtree hashing (normalizing identifiers and literals while preserving control-flow structure and operators), maximal-family subsumption, and a single-file multi-function guard. Protected monotonically by `locked`.
+Opt-in pure-static cross-language AST structural clone gate (`clones/duplicate-structure`), using normalized bottom-up Tree-sitter subtree hashing (normalizing identifiers and literals while preserving control-flow structure and operators), maximal-family subsumption, a single-file multi-function guard, and built-in noise filtering for pure static data tables, import lists, and auto-generated codegen files. Protected monotonically by `locked`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
